@@ -11,7 +11,7 @@ export function WordmarkFooter() {
         <span>Autonomous deployments, written in Go.</span>
         <div className="flex items-center gap-4 sm:gap-6">
           <a
-            href="https://github.com"
+            href="https://github.com/Yashh56/atlas"
             target="_blank"
             rel="noreferrer"
             className="hover:text-white transition-colors"

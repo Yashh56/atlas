@@ -95,3 +95,10 @@ html {
 .atlas-section-arrive {
   animation: atlasSectionArrive 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* Hide default Shiso chrome on the custom landing page before hydration (prevents FOUC) */
+body:has([data-atlas-landing]) header.sticky,
+body:has([data-atlas-landing]) footer:has(a[href*="shiso.umami.is"]),
+body:has([data-atlas-landing]) a[href="https://shiso.umami.is?ref=docs-footer"] {
+  display: none !important;
+}

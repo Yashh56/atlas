@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
 import { Navbar } from "../../components/Navbar";
 import { Hero } from "../../components/Hero";
 import { PipelineSteps } from "../../components/PipelineSteps";
@@ -17,22 +17,6 @@ export const frontmatter = {
 
 export default function Home() {
   const [activeSection, setActiveSection] = useState<string | null>(null);
-
-  useEffect(() => {
-    // Hide the default Shiso header and footer on the landing page so the custom navigation & footer render cleanly.
-    const style = document.createElement("style");
-    style.innerHTML = `
-      header.sticky,
-      footer:has(a[href*="shiso.umami.is"]),
-      a[href="https://shiso.umami.is?ref=docs-footer"] {
-        display: none !important;
-      }
-    `;
-    document.head.appendChild(style);
-    return () => {
-      document.head.removeChild(style);
-    };
-  }, []);
 
   const handleNavigateSection = (e: MouseEvent<HTMLAnchorElement>, sectionId: string) => {
     e.preventDefault();
