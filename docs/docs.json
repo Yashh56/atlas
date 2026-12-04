@@ -3,6 +3,11 @@
   "theme": "shiso",
   "name": "Atlas",
   "description": "Documentation for the Atlas autonomous deployment pipeline.",
+  "colors": {
+    "primary": "#18382a",
+    "light": "#c9f58e",
+    "dark": "#18382a"
+  },
   "logo": {
     "light": "/logo-light.svg",
     "dark": "/logo-dark.svg"
@@ -27,12 +32,7 @@
         "ariaLabel": "GitHub",
         "href": "https://github.com/Yashh56/atlas"
       }
-    ],
-    "primary": {
-      "label": "Get Started",
-      "icon": "rocket",
-      "href": "/getting-started"
-    }
+    ]
   },
   "footer": {
     "socials": [

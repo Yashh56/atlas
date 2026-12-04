@@ -1,1 +1,97 @@
-/* Add site-specific CSS overrides here. */
+/* Atlas Forest & Cream Theme — shared across Landing Page and Docs */
+
+html {
+  scroll-behavior: smooth;
+}
+
+:root {
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-heading: var(--font-sans);
+
+  --background: #f9f8f2;
+  --foreground: #182720;
+  --card: #f3f4ec;
+  --card-foreground: #182720;
+  --popover: #f9f8f2;
+  --popover-foreground: #182720;
+  --primary: #18382a;
+  --primary-foreground: #f4f8f1;
+  --secondary: #e8eddf;
+  --secondary-foreground: #182720;
+  --muted: #e8eddf;
+  --muted-foreground: #48594e;
+  --accent: #e8eddf;
+  --accent-foreground: #182720;
+  --border: #cdd5c8;
+  --input: #cdd5c8;
+  --ring: #18382a;
+
+  --sidebar: #f3f4ec;
+  --sidebar-foreground: #182720;
+  --sidebar-primary: #18382a;
+  --sidebar-primary-foreground: #f4f8f1;
+  --sidebar-accent: #e8eddf;
+  --sidebar-accent-foreground: #182720;
+  --sidebar-border: #cdd5c8;
+  --sidebar-ring: #18382a;
+}
+
+[data-theme="dark"] {
+  --background: #0c1712;
+  --foreground: #f4f8f1;
+  --card: #12251d;
+  --card-foreground: #f4f8f1;
+  --popover: #12251d;
+  --popover-foreground: #f4f8f1;
+  --primary: #c9f58e;
+  --primary-foreground: #12251d;
+  --secondary: #1a3026;
+  --secondary-foreground: #f4f8f1;
+  --muted: #1a3026;
+  --muted-foreground: #aabeb0;
+  --accent: #213a2c;
+  --accent-foreground: #f4f8f1;
+  --border: #344b3e;
+  --input: #344b3e;
+  --ring: #c9f58e;
+
+  --sidebar: #101f18;
+  --sidebar-foreground: #f4f8f1;
+  --sidebar-primary: #c9f58e;
+  --sidebar-primary-foreground: #12251d;
+  --sidebar-accent: #1a3026;
+  --sidebar-accent-foreground: #f4f8f1;
+  --sidebar-border: #263c30;
+  --sidebar-ring: #c9f58e;
+}
+
+/* Theme toggle icon visibility synced with data-theme */
+.atlas-icon-sun {
+  display: none;
+}
+.atlas-icon-moon {
+  display: block;
+}
+[data-theme="dark"] .atlas-icon-sun {
+  display: block;
+}
+[data-theme="dark"] .atlas-icon-moon {
+  display: none;
+}
+
+/* Section arrival animation when navigated from navbar */
+@keyframes atlasSectionArrive {
+  0% {
+    opacity: 0.55;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.atlas-section-arrive {
+  animation: atlasSectionArrive 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
