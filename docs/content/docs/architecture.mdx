@@ -63,7 +63,7 @@ Atlas is an autonomous deployment pipeline — a Go CLI that takes a project dir
 ## Internal Subsystems
 
 ### `internal/config` — Project-local configuration
-Owns `.atlas/config.json` per project. Defines LLM provider, model, local LLM base URL, and approval mode. If the file doesn't exist, sane defaults are returned. Config is intentionally **project-local**, not global, because different projects may use different LLM providers or models.
+Owns `.atlas/config.json` and declarative `atlas.yaml` / `atlas.yml` per project. `.atlas/config.json` defines LLM provider, model, local LLM base URL, and approval mode. `atlas.yaml` lets repositories commit non-secret pipeline defaults (`provider`, `action`, `model`, `build.command`, `build.output_dir`, `test.command`, `health_check.path`, `health_check.status`, `health_check.timeout`), with explicit CLI flags always taking precedence. Config is intentionally **project-local**, not global, because different projects may use different LLM providers, build commands, or health endpoints.
 
 ### `internal/credentials` — Global per-user credential store
 **Deliberately global** (one store per OS user, at `%AppData%\atlas` on Windows), because deploy credentials (Vercel tokens, API keys) are per-user, not per-project. Storing them per-project would mean re-authenticating for every new repo.

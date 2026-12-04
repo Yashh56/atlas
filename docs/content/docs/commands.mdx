@@ -29,11 +29,34 @@ atlas [path] [flags]
 | `--action <mode>` | Action mode: `build`, `test`, `deploy`, `test-and-deploy` (optional) |
 | `--provider <name>` | Deployment provider: `vercel`, `render`, `netlify`, `railway` (optional; `fly` is planned for v0.3.0) |
 | `--output-dir <path>` | Manually specify the static output directory for deployment (optional) |
+| `--health-path <path>` | Custom post-deploy HTTP health check path (e.g. `/api/health`) |
+| `--health-status <codes>` | Expected HTTP status code(s) for health check (e.g. `--health-status 200 --health-status 204`) |
+| `--health-timeout <dur>` | Per-request HTTP health check timeout (e.g. `15s`) |
 | `--allow-dirty` | Skip the uncommitted-changes check and proceed anyway |
 | `--auto-rollback-on-unhealthy` | Automatically rollback without prompting if post-deploy health check fails |
 | `--strict-env` | Abort deployment if any required environment variables are missing from local environment or .env files |
 | `--yes`, `-y`, `--non-interactive` | Auto-approve deployment and run non-interactively without prompting |
 | `--json` | Output in machine-readable JSON format and suppress interactive prompts |
+
+### Project Configuration (`atlas.yaml`)
+
+Repositories can commit an `atlas.yaml` (or `atlas.yml`) file in the target project root to set non-secret defaults. Explicit CLI flags always override `atlas.yaml`:
+
+```yaml
+provider: railway
+action: test-and-deploy
+model: groq
+strict_env: true
+build:
+  command: pnpm run build:prod
+  output_dir: dist/web
+test:
+  command: pnpm run test:ci
+health_check:
+  path: /api/health
+  status: [200, 204]
+  timeout: 15s
+```
 
 <Callout type="info">
   **Interactive Wizard**  
