@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="164" height="44" viewBox="0 0 164 44" fill="none">
+  <defs>
+    <linearGradient id="atlas-wm-grad" x1="253.343" x2="-1.16" y1="39.639" y2="148.585" gradientTransform="matrix(-1.06996 0 0 -.93461 256 223.617)" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c9f58e"/>
+      <stop offset="100%" stop-color="#78c47a"/>
+    </linearGradient>
+    <path id="atlas-wm-clip-path" d="M110.204 12.886C71.297-14.28 21.28 8.106 0 20.072l99.384 168.085 92.185-157.935c-15.254 4.202-45.89 7.433-81.365-17.336"/>
+    <mask id="atlas-wm-mask" fill="#fff">
+      <use href="#atlas-wm-clip-path"/>
+    </mask>
+  </defs>
+  <g transform="translate(4 6) scale(0.142857)">
+    <path fill="url(#atlas-wm-grad)" d="M121.753 3.607c2.777-4.81 9.718-4.81 12.494 0l120.776 209.19c2.776 4.809-97.482-88.197-103.034-88.285l-36.387-.58C110.049 123.844-1.8 217.606.977 212.797z"/>
+    <path fill="#3b7a57" d="M105.63 174.587c-2.776 4.81-9.717 4.81-12.493 0L-27.64-34.603c-2.777-4.808.694-10.82 6.247-10.82H220.16c5.553 0 9.023 6.012 6.246 10.82z" mask="url(#atlas-wm-mask)" transform="rotate(180 113.692 89.097)"/>
+  </g>
+  <text x="50" y="32" fill="#fafafa" font-family="'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700" letter-spacing="-1.68">ATLAS</text>
+</svg>

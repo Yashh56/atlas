@@ -1,0 +1,12 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="33" height="7" viewBox="0 0 33 7" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Terminal controls" clip-path="url(#clip0_0_6)">
+<circle id="Window control" cx="3.5" cy="3.5" r="3.5" fill="#E19483"/>
+<circle id="Window control_2" cx="16.5" cy="3.5" r="3.5" fill="#E4BE78"/>
+<circle id="Window control_3" cx="29.5" cy="3.5" r="3.5" fill="#90BB87"/>
+</g>
+<defs>
+<clipPath id="clip0_0_6">
+<rect width="33" height="7" fill="white"/>
+</clipPath>
+</defs>
+</svg>
