@@ -299,6 +299,15 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	for _, code := range healthStatusFlag {
+		if code < 100 || code > 599 {
+			return fmt.Errorf("invalid --health-status %d: HTTP status code must be between 100 and 599", code)
+		}
+	}
+	if healthTimeoutFlag < 0 {
+		return fmt.Errorf("invalid --health-timeout %s: duration must not be negative", healthTimeoutFlag)
+	}
+
 	opts := orchestrator.RunOptions{
 		AllowDirty:     deployAllowDirty,
 		ModelOverride:  deployModel,

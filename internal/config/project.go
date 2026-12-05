@@ -94,6 +94,14 @@ func LoadProject(workspaceRoot string) (*ProjectConfig, error) {
 }
 
 func (c *ProjectConfig) validate(path string) error {
+	if a := strings.TrimSpace(c.Action); a != "" {
+		switch a {
+		case "build", "test", "deploy", "test-and-deploy":
+		default:
+			return fmt.Errorf("invalid action %q in %s: must be one of build, test, deploy, test-and-deploy", c.Action, path)
+		}
+	}
+
 	if t := strings.TrimSpace(c.HealthCheck.Timeout); t != "" {
 		d, err := time.ParseDuration(t)
 		if err != nil {

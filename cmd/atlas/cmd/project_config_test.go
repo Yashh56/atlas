@@ -179,31 +179,53 @@ func TestApplyProjectConfig_DefaultsAndFlagPrecedence(t *testing.T) {
 	})
 }
 
+func resetRootCmdFlags(t *testing.T) {
+	t.Helper()
+	flagNames := []string{
+		"model",
+		"action",
+		"provider",
+		"output-dir",
+		"allow-dirty",
+		"strict-env",
+		"auto-rollback-on-unhealthy",
+		"health-path",
+		"health-status",
+		"health-timeout",
+		"yes",
+		"non-interactive",
+		"path",
+	}
+	for _, name := range flagNames {
+		if f := rootCmd.Flags().Lookup(name); f != nil {
+			f.Changed = false
+		}
+	}
+	deployModel = ""
+	deployAction = ""
+	deployProvider = ""
+	outputDirFlag = ""
+	deployAllowDirty = false
+	strictEnvFlag = false
+	autoRollbackFlag = false
+	healthPathFlag = ""
+	healthStatusFlag = nil
+	healthTimeoutFlag = 0
+	nonInteractiveFlag = false
+	pathFlag = ""
+}
+
 func TestRunPipeline_AtlasYAMLValidationAndNonInteractive(t *testing.T) {
-	origModel := deployModel
-	origAction := deployAction
-	origProvider := deployProvider
-	origNonInteractive := nonInteractiveFlag
-	origPathFlag := pathFlag
-	defer func() {
-		deployModel = origModel
-		deployAction = origAction
-		deployProvider = origProvider
-		nonInteractiveFlag = origNonInteractive
-		pathFlag = origPathFlag
-	}()
+	t.Cleanup(func() {
+		resetRootCmdFlags(t)
+	})
 
 	t.Run("invalid atlas.yaml fails fast", func(t *testing.T) {
+		resetRootCmdFlags(t)
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte("health_check:\n  status: [999]\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-
-		deployModel = ""
-		deployAction = ""
-		deployProvider = ""
-		nonInteractiveFlag = false
-		pathFlag = ""
 
 		rootCmd.SetArgs([]string{"--path", dir, "--yes"})
 		rootCmd.SetOut(new(bytes.Buffer))
@@ -219,6 +241,7 @@ func TestRunPipeline_AtlasYAMLValidationAndNonInteractive(t *testing.T) {
 	})
 
 	t.Run("atlas.yaml satisfies non-interactive required flags", func(t *testing.T) {
+		resetRootCmdFlags(t)
 		dir := t.TempDir()
 		// Use an unknown provider so we can assert it passed the non-interactive
 		// missing-flag checks and reached provider validation.
@@ -226,12 +249,6 @@ func TestRunPipeline_AtlasYAMLValidationAndNonInteractive(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(yamlContent), 0o644); err != nil {
 			t.Fatal(err)
 		}
-
-		deployModel = ""
-		deployAction = ""
-		deployProvider = ""
-		nonInteractiveFlag = false
-		pathFlag = ""
 
 		rootCmd.SetArgs([]string{"--path", dir, "--yes"})
 		rootCmd.SetOut(new(bytes.Buffer))
@@ -243,6 +260,52 @@ func TestRunPipeline_AtlasYAMLValidationAndNonInteractive(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), `unknown provider "custom-invalid"`) {
 			t.Errorf("expected unknown provider error (proving atlas.yaml satisfied --model/--action/--provider), got: %v", err)
+		}
+	})
+
+	t.Run("invalid --health-status fails before orchestrator.Run", func(t *testing.T) {
+		resetRootCmdFlags(t)
+		dir := t.TempDir()
+
+		rootCmd.SetArgs([]string{
+			"--path", dir,
+			"--yes",
+			"--model", "openai",
+			"--action", "build",
+			"--health-status", "999",
+		})
+		rootCmd.SetOut(new(bytes.Buffer))
+		rootCmd.SetErr(new(bytes.Buffer))
+
+		err := rootCmd.Execute()
+		if err == nil {
+			t.Fatal("expected error for invalid --health-status 999, got nil")
+		}
+		if !strings.Contains(err.Error(), "health-status") {
+			t.Errorf("expected --health-status validation error, got: %v", err)
+		}
+	})
+
+	t.Run("negative --health-timeout fails before orchestrator.Run", func(t *testing.T) {
+		resetRootCmdFlags(t)
+		dir := t.TempDir()
+
+		rootCmd.SetArgs([]string{
+			"--path", dir,
+			"--yes",
+			"--model", "openai",
+			"--action", "build",
+			"--health-timeout", "-5s",
+		})
+		rootCmd.SetOut(new(bytes.Buffer))
+		rootCmd.SetErr(new(bytes.Buffer))
+
+		err := rootCmd.Execute()
+		if err == nil {
+			t.Fatal("expected error for negative --health-timeout, got nil")
+		}
+		if !strings.Contains(err.Error(), "health-timeout") {
+			t.Errorf("expected --health-timeout validation error, got: %v", err)
 		}
 	})
 }

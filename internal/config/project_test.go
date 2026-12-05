@@ -187,3 +187,50 @@ func TestLoadProject_InvalidStatusCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadProject_ActionValidation(t *testing.T) {
+	validActions := []string{"", "build", "test", "deploy", "test-and-deploy"}
+	for _, action := range validActions {
+		name := action
+		if name == "" {
+			name = "empty"
+		}
+		t.Run("valid_"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			content := "provider: vercel\n"
+			if action != "" {
+				content += "action: " + action + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := LoadProject(dir)
+			if err != nil {
+				t.Fatalf("expected valid action %q to succeed, got error: %v", action, err)
+			}
+			if cfg.Action != action {
+				t.Errorf("Action = %q, want %q", cfg.Action, action)
+			}
+		})
+	}
+
+	invalidActions := []string{"invalid", "DEPLOY", "ship"}
+	for _, action := range invalidActions {
+		t.Run("invalid_"+action, func(t *testing.T) {
+			dir := t.TempDir()
+			content := "action: " + action + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := LoadProject(dir)
+			if err == nil {
+				t.Fatalf("expected error for invalid action %q, got nil", action)
+			}
+			if !strings.Contains(err.Error(), "invalid action") {
+				t.Errorf("expected error mentioning invalid action, got: %v", err)
+			}
+		})
+	}
+}
