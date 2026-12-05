@@ -33,9 +33,10 @@ func djangoUsesDatabase(settingsContent string) bool {
 
 // CheckDjango validates preconditions for a Django project before building or deploying.
 type CheckDjango struct {
-	WorkspaceRoot string
-	IsDeploy      bool
-	ProviderName  string
+	WorkspaceRoot   string
+	IsDeploy        bool
+	ProviderName    string
+	HealthCheckPath string
 }
 
 func (c CheckDjango) Name() string { return "check_django" }
@@ -166,8 +167,16 @@ func (c CheckDjango) Execute(ctx context.Context, s *session.Session) (ToolResul
 		urlsPath := filepath.Join(filepath.Dir(settingsPath), "urls.py")
 		if bUrls, err := os.ReadFile(urlsPath); err == nil {
 			urlsContent := string(bUrls)
-			if !strings.Contains(urlsContent, "path('',") && !strings.Contains(urlsContent, `path("",`) && !strings.Contains(urlsContent, `re_path(r'^$'`) {
-				failures = append(failures, "No root URL pattern found in urls.py. The default health check (GET /) will report this deployment as unhealthy even if it's working. Add a root view, or configure a custom health-check path.")
+			hp := strings.TrimSpace(c.HealthCheckPath)
+			if hp == "" || hp == "/" {
+				if !strings.Contains(urlsContent, "path('',") && !strings.Contains(urlsContent, `path("",`) && !strings.Contains(urlsContent, `re_path(r'^$'`) {
+					failures = append(failures, "No root URL pattern found in urls.py. The default health check (GET /) will report this deployment as unhealthy even if it's working. Add a root view, or configure a custom health-check path.")
+				}
+			} else {
+				cleanPath := strings.Trim(hp, "/")
+				if cleanPath != "" && !strings.Contains(urlsContent, cleanPath) {
+					failures = append(failures, fmt.Sprintf("Health check path %q not found in urls.py. Ensure the configured health-check path is routed in urls.py.", hp))
+				}
 			}
 		} else {
 			failures = append(failures, "urls.py not found next to settings.py. A root URL pattern is required for health checks.")

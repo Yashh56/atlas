@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 )
 
 // ResolveBuildCommand returns the command and arguments to build the project
@@ -167,5 +168,22 @@ func ResolvePythonBinary(workspaceRoot, binName string) string {
 		}
 	}
 	return binName
+}
+
+// ResolveVenvBinDir returns the bin (Unix) or Scripts (Windows) directory
+// of the first virtual environment found in workspaceRoot (.venv, venv, env),
+// or "" if none exists.
+func ResolveVenvBinDir(workspaceRoot string) string {
+	subDir := "bin"
+	if runtime.GOOS == "windows" {
+		subDir = "Scripts"
+	}
+	for _, dir := range []string{".venv", "venv", "env"} {
+		candidate := filepath.Join(workspaceRoot, dir, subDir)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
 }
 

@@ -45,10 +45,16 @@ func (r RunTests) Execute(ctx context.Context, s *session.Session) (ToolResult, 
 	var cmdBin string
 	var cmdArgs []string
 	var commandStr string
+	var cmdEnv []string
+	var killProcessGroup bool
 
 	if override := strings.TrimSpace(r.CommandOverride); override != "" {
 		cmdBin, cmdArgs = shellCommand(override)
 		commandStr = override
+		killProcessGroup = true
+		if venvDir := build.ResolveVenvBinDir(r.WorkspaceRoot); venvDir != "" {
+			cmdEnv = []string{"PATH=" + venvDir + string(os.PathListSeparator) + os.Getenv("PATH")}
+		}
 	} else {
 		// Resolve the command.
 		var err error
@@ -92,7 +98,13 @@ func (r RunTests) Execute(ctx context.Context, s *session.Session) (ToolResult, 
 	defer cancel()
 
 	// Run via RunCommand, capturing combined output.
-	rc := RunCommand{Command: cmdBin, Args: cmdArgs, Dir: r.WorkspaceRoot}
+	rc := RunCommand{
+		Command:          cmdBin,
+		Args:             cmdArgs,
+		Dir:              r.WorkspaceRoot,
+		Env:              cmdEnv,
+		KillProcessGroup: killProcessGroup,
+	}
 	result, _ := rc.Execute(testCtx, s)
 
 	duration := result.Duration

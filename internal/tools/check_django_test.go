@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -164,4 +165,100 @@ func TestCheckDjango_Vercel(t *testing.T) {
 	if strings.Contains(res.Error, "build.sh not found") {
 		t.Errorf("expected Vercel check to SKIP build.sh requirement, but got it")
 	}
+}
+
+func TestCheckDjango_CustomHealthCheckPath(t *testing.T) {
+	setupDjangoWorkspace := func(t *testing.T, urlsPy string) string {
+		t.Helper()
+		wsRoot := t.TempDir()
+		appDir := filepath.Join(wsRoot, "myapp")
+		if err := os.MkdirAll(appDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		reqs := "gunicorn==21.2.0\nwhitenoise==6.6.0\n"
+		if err := os.WriteFile(filepath.Join(wsRoot, "requirements.txt"), []byte(reqs), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		buildSh := "#!/usr/bin/env bash\npython manage.py collectstatic --no-input\npython manage.py migrate\n"
+		if err := os.WriteFile(filepath.Join(wsRoot, "build.sh"), []byte(buildSh), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		settingsPy := `import os
+SECRET_KEY = os.environ.get('SECRET_KEY')
+DEBUG = os.environ.get('RENDER') is None
+ALLOWED_HOSTS = [os.environ.get('RENDER_EXTERNAL_HOSTNAME')]
+MIDDLEWARE = ['whitenoise.middleware.WhiteNoiseMiddleware']
+INSTALLED_APPS = []
+STATIC_ROOT = 'staticfiles'
+`
+		if err := os.WriteFile(filepath.Join(appDir, "settings.py"), []byte(settingsPy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(appDir, "urls.py"), []byte(urlsPy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return wsRoot
+	}
+
+	urlsWithHealthzOnly := `from django.urls import path
+urlpatterns = [
+    path('healthz', lambda r: None),
+]
+`
+	wsRoot := setupDjangoWorkspace(t, urlsWithHealthzOnly)
+	sess := session.New(wsRoot)
+
+	t.Run("default root path requires root view", func(t *testing.T) {
+		chk := tools.CheckDjango{
+			WorkspaceRoot: wsRoot,
+			IsDeploy:      true,
+			ProviderName:  "render",
+		}
+		res, err := chk.Execute(context.Background(), sess)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Success {
+			t.Fatal("expected failure when root URL pattern is missing and HealthCheckPath is empty")
+		}
+		if !strings.Contains(res.Error, "No root URL pattern found") {
+			t.Errorf("expected root URL pattern error, got: %s", res.Error)
+		}
+	})
+
+	t.Run("custom HealthCheckPath passes without root view", func(t *testing.T) {
+		chk := tools.CheckDjango{
+			WorkspaceRoot:   wsRoot,
+			IsDeploy:        true,
+			ProviderName:    "render",
+			HealthCheckPath: "/healthz",
+		}
+		res, err := chk.Execute(context.Background(), sess)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Success {
+			t.Fatalf("expected custom HealthCheckPath to pass without root view, got: %s", res.Error)
+		}
+	})
+
+	t.Run("custom HealthCheckPath missing from urls.py fails", func(t *testing.T) {
+		chk := tools.CheckDjango{
+			WorkspaceRoot:   wsRoot,
+			IsDeploy:        true,
+			ProviderName:    "render",
+			HealthCheckPath: "/api/health",
+		}
+		res, err := chk.Execute(context.Background(), sess)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Success {
+			t.Fatal("expected failure when custom HealthCheckPath is missing from urls.py")
+		}
+		if !strings.Contains(res.Error, "/api/health") {
+			t.Errorf("expected error mentioning /api/health, got: %s", res.Error)
+		}
+	})
 }

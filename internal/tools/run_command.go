@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -16,9 +17,11 @@ import (
 
 // RunCommand executes an arbitrary command and captures combined stdout+stderr.
 type RunCommand struct {
-	Command string   // executable name or path
-	Args    []string // arguments passed to the executable
-	Dir     string   // working directory; "" means current directory
+	Command          string   // executable name or path
+	Args             []string // arguments passed to the executable
+	Dir              string   // working directory; "" means current directory
+	Env              []string // additional environment variables ("KEY=VALUE") appended to os.Environ()
+	KillProcessGroup bool     // kill the entire process group/tree on context cancellation
 }
 
 // Name returns the canonical tool identifier.
@@ -49,6 +52,13 @@ func (r RunCommand) Execute(ctx context.Context, _ *session.Session) (ToolResult
 
 	cmd := exec.CommandContext(ctx, cmdName, args...)
 	cmd.Dir = r.Dir
+	cmd.WaitDelay = 3 * time.Second
+	if len(r.Env) > 0 {
+		cmd.Env = append(os.Environ(), r.Env...)
+	}
+	if r.KillProcessGroup {
+		configureProcessGroup(cmd)
+	}
 
 	var buf bytes.Buffer
 	cmd.Stdout = &buf

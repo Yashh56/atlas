@@ -605,9 +605,10 @@ func executeBuildLoop(
 	// Django precondition checks: fail fast before loop
 	if framework == "django" {
 		chk := tools.CheckDjango{
-			WorkspaceRoot: ws.Root,
-			IsDeploy:      opts.Action.IsDeploy(),
-			ProviderName:  providerName,
+			WorkspaceRoot:   ws.Root,
+			IsDeploy:        opts.Action.IsDeploy(),
+			ProviderName:    providerName,
+			HealthCheckPath: opts.HealthCheck.Path,
 		}
 		if res, err := chk.Execute(ctx, sess); err != nil {
 			return err
