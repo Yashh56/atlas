@@ -113,6 +113,19 @@ func TestCheckTools_PythonLauncherFallback(t *testing.T) {
 }
 
 func TestCheckLLM_AutoDetectMistral(t *testing.T) {
+	keyring.MockInit()
+	tempDir := t.TempDir()
+	t.Setenv("APPDATA", tempDir)
+	t.Setenv("HOME", tempDir)
+	t.Setenv("XDG_CONFIG_HOME", tempDir)
+
+	for _, p := range llm.KnownProviders {
+		if p.EnvVar != "" {
+			t.Setenv(p.EnvVar, "")
+			os.Unsetenv(p.EnvVar)
+		}
+	}
+
 	origNewClient := newLLMClient
 	var capturedCfg *config.Config
 	newLLMClient = func(cfg *config.Config, store *credentials.Store) (llm.Client, error) {
@@ -122,10 +135,7 @@ func TestCheckLLM_AutoDetectMistral(t *testing.T) {
 	defer func() { newLLMClient = origNewClient }()
 
 	t.Setenv("MISTRAL_API_KEY", "test-mistral-key")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	os.Unsetenv("ANTHROPIC_API_KEY")
 
-	tempDir := t.TempDir()
 	cat := checkLLM(context.Background(), tempDir)
 
 	if len(cat.Checks) == 0 {
