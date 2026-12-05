@@ -203,6 +203,8 @@ func PerformUpdateContext(ctx context.Context, rel *Release) error {
 			if err := verifyChecksum(archivePath, assetName, checksumPath); err != nil {
 				return fmt.Errorf("checksum verification failed: %w", err)
 			}
+		} else if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 
