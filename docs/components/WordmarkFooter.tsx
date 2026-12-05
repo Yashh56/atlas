@@ -18,7 +18,7 @@ export function WordmarkFooter() {
           >
             GitHub
           </a>
-          <a href="mailto:opensourceyash@gmail.com" target="_blank" rel="noopener noreferrer">Contact</a>
+          <a href="mailto:opensourceyash@gmail.com" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">Contact</a>
           <span>atlas.yashh56.dev</span>
         </div>
       </div>
