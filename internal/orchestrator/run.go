@@ -723,6 +723,11 @@ func executeBuildLoop(
 			spinner.Stop()
 		}
 
+		if ctx.Err() != nil {
+			revertBackups(ws.Root, sessDir)
+			return ctx.Err()
+		}
+
 		if err != nil {
 			return fmt.Errorf("orchestrator: run_build_command: %w", err)
 		}

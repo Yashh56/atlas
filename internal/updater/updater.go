@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -141,6 +142,11 @@ func CheckUpdate(currentVersion string) (*Release, error) {
 
 // PerformUpdate downloads and extracts the release, replacing the current executable.
 func PerformUpdate(rel *Release) error {
+	return PerformUpdateContext(context.Background(), rel)
+}
+
+// PerformUpdateContext downloads and extracts the release, replacing the current executable.
+func PerformUpdateContext(ctx context.Context, rel *Release) error {
 	osName, archName, ext := getPlatformInfo()
 
 	var assetURL string
@@ -186,14 +192,14 @@ func PerformUpdate(rel *Release) error {
 	archivePath := filepath.Join(tempDir, "archive"+ext)
 
 	// Download the release asset
-	if err := downloadFile(assetURL, archivePath); err != nil {
+	if err := downloadFile(ctx, assetURL, archivePath); err != nil {
 		return fmt.Errorf("failed to download update: %w", err)
 	}
 
 	// Verify Checksum if checksums.txt is available
 	if checksumURL != "" {
 		checksumPath := filepath.Join(tempDir, "checksums.txt")
-		if err := downloadFile(checksumURL, checksumPath); err == nil {
+		if err := downloadFile(ctx, checksumURL, checksumPath); err == nil {
 			if err := verifyChecksum(archivePath, assetName, checksumPath); err != nil {
 				return fmt.Errorf("checksum verification failed: %w", err)
 			}
@@ -238,8 +244,12 @@ func PerformUpdate(rel *Release) error {
 	return nil
 }
 
-func downloadFile(url, dest string) error {
-	resp, err := http.Get(url)
+func downloadFile(ctx context.Context, url, dest string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
