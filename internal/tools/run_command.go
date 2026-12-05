@@ -76,6 +76,18 @@ func (r RunCommand) Execute(ctx context.Context, _ *session.Session) (ToolResult
 		}, nil
 	}
 
+	// If the process exited cleanly (code 0) and ctx wasn't cancelled, but a
+	// descendant held stdout/stderr open past WaitDelay, treat it as success.
+	// Output buffered up to WaitDelay is preserved and later descendant pipe
+	// writes are dropped.
+	if errors.Is(runErr, exec.ErrWaitDelay) && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
+		return ToolResult{
+			Success:  true,
+			Output:   output,
+			Duration: duration,
+		}, nil
+	}
+
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
 		// The command ran but exited with a non-zero code — not a Go error.

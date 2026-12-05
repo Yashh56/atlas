@@ -89,6 +89,7 @@ func LoadProject(workspaceRoot string) (*ProjectConfig, error) {
 	if err := cfg.validate(configPath); err != nil {
 		return nil, err
 	}
+	cfg.Action = strings.TrimSpace(cfg.Action)
 
 	return &cfg, nil
 }

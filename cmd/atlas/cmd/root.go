@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -78,6 +79,11 @@ var latestRelease *updater.Release
 
 // Execute is the entry point called from main.
 func Execute() error {
+	return ExecuteContext(context.Background())
+}
+
+// ExecuteContext runs the root command with the provided context.
+func ExecuteContext(ctx context.Context) error {
 	isUpdateCmd := len(os.Args) > 1 && os.Args[1] == "update"
 
 	if !isUpdateCmd {
@@ -89,7 +95,7 @@ func Execute() error {
 		}()
 	}
 
-	err := rootCmd.Execute()
+	err := rootCmd.ExecuteContext(ctx)
 
 	if latestRelease != nil && !isUpdateCmd && !jsonFlag {
 		fmt.Printf("\n%s A new version of Atlas is available: %s -> %s\n", cliutil.StyleHighlight.Render("UPDATE:"), version.Version, latestRelease.TagName)

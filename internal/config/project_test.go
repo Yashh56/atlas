@@ -215,6 +215,22 @@ func TestLoadProject_ActionValidation(t *testing.T) {
 		})
 	}
 
+	t.Run("trims_whitespace", func(t *testing.T) {
+		dir := t.TempDir()
+		content := "action: \"  deploy  \"\n"
+		if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg, err := LoadProject(dir)
+		if err != nil {
+			t.Fatalf("expected valid padded action to succeed, got error: %v", err)
+		}
+		if cfg.Action != "deploy" {
+			t.Errorf("Action = %q, want %q", cfg.Action, "deploy")
+		}
+	})
+
 	invalidActions := []string{"invalid", "DEPLOY", "ship"}
 	for _, action := range invalidActions {
 		t.Run("invalid_"+action, func(t *testing.T) {
