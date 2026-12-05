@@ -88,3 +88,67 @@ func TestHTTPHealthCheck_404Retries(t *testing.T) {
 		t.Errorf("expected >1 attempt for 404, got %d", atomic.LoadInt32(&attempts))
 	}
 }
+
+func TestHTTPHealthCheckWithOptions_CustomPath(t *testing.T) {
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if r.URL.Path == "/api/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Base URL with trailing slash + path with leading slash should join cleanly.
+	err := HTTPHealthCheckWithOptions(ctx, server.URL+"/", HealthCheckOptions{
+		Path: "/api/health",
+	})
+	if err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	if gotPath != "/api/health" {
+		t.Errorf("got request path %q, want %q", gotPath, "/api/health")
+	}
+}
+
+func TestHTTPHealthCheckWithOptions_MultipleStatuses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err := HTTPHealthCheckWithOptions(ctx, server.URL, HealthCheckOptions{
+		ExpectedStatuses: []int{http.StatusOK, http.StatusNoContent},
+	})
+	if err != nil {
+		t.Fatalf("expected nil for 204 when [200, 204] allowed, got %v", err)
+	}
+}
+
+func TestHTTPHealthCheckWithOptions_CustomTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	// Context is generous, but per-request Timeout is 30ms so each attempt times out.
+	// Keep context short enough so the retry loop terminates quickly.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	err := HTTPHealthCheckWithOptions(ctx, server.URL, HealthCheckOptions{
+		Timeout: 30 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+}
