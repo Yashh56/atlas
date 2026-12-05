@@ -27,9 +27,10 @@ type testJSON struct {
 // RunTests resolves the test command from framework/package-manager,
 // executes it, streams output to a log file, and writes test.json.
 type RunTests struct {
-	WorkspaceRoot  string
-	Framework      string
-	PackageManager string
+	WorkspaceRoot   string
+	Framework       string
+	PackageManager  string
+	CommandOverride string
 	// SessionDir is where test.json and logs/ will be written.
 	SessionDir string
 }
@@ -41,29 +42,39 @@ func (r RunTests) Name() string { return "run_tests" }
 func (r RunTests) Execute(ctx context.Context, s *session.Session) (ToolResult, error) {
 	startedAt := time.Now().UTC()
 
-	// Resolve the command.
-	cmdBin, cmdArgs, err := build.ResolveTestCommand(r.Framework, r.PackageManager)
-	if err != nil {
-		return ToolResult{
-			Success:  false,
-			Error:    err.Error(),
-			Duration: time.Since(startedAt),
-		}, nil
-	}
+	var cmdBin string
+	var cmdArgs []string
+	var commandStr string
 
-	if cmdBin == "" {
-		return ToolResult{
-			Success:  true,
-			Output:   "no tests required",
-			Duration: time.Since(startedAt),
-		}, nil
-	}
+	if override := strings.TrimSpace(r.CommandOverride); override != "" {
+		cmdBin, cmdArgs = shellCommand(override)
+		commandStr = override
+	} else {
+		// Resolve the command.
+		var err error
+		cmdBin, cmdArgs, err = build.ResolveTestCommand(r.Framework, r.PackageManager)
+		if err != nil {
+			return ToolResult{
+				Success:  false,
+				Error:    err.Error(),
+				Duration: time.Since(startedAt),
+			}, nil
+		}
 
-	if r.Framework == "python" || r.Framework == "django" || r.Framework == "fastapi" || r.Framework == "flask" {
-		cmdBin = build.ResolvePythonBinary(r.WorkspaceRoot, cmdBin)
-	}
+		if cmdBin == "" {
+			return ToolResult{
+				Success:  true,
+				Output:   "no tests required",
+				Duration: time.Since(startedAt),
+			}, nil
+		}
 
-	commandStr := cmdBin + " " + strings.Join(cmdArgs, " ")
+		if r.Framework == "python" || r.Framework == "django" || r.Framework == "fastapi" || r.Framework == "flask" {
+			cmdBin = build.ResolvePythonBinary(r.WorkspaceRoot, cmdBin)
+		}
+
+		commandStr = cmdBin + " " + strings.Join(cmdArgs, " ")
+	}
 
 	// Prepare log file.
 	logsDir := filepath.Join(r.SessionDir, "logs")
