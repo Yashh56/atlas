@@ -175,6 +175,45 @@ func TestRunBuildCommand_UnknownFramework(t *testing.T) {
 	}
 }
 
+func TestRunBuildCommand_CommandOverride(t *testing.T) {
+	sessDir := t.TempDir()
+	workspace := t.TempDir()
+
+	overrideCmd := "echo custom-build-ok"
+	tool := tools.RunBuildCommand{
+		WorkspaceRoot:   workspace,
+		Framework:       "unknown-framework",
+		CommandOverride: overrideCmd,
+		SessionDir:      sessDir,
+	}
+
+	result, err := tool.Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("expected Success=true, got Error=%q", result.Error)
+	}
+
+	bs, err := orchestrator.LoadBuild(sessDir)
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	if bs.Command != overrideCmd {
+		t.Errorf("build.json command = %q, want %q", bs.Command, overrideCmd)
+	}
+	if bs.ExitCode != 0 {
+		t.Errorf("build.json exit_code = %d, want 0", bs.ExitCode)
+	}
+	data, err := os.ReadFile(bs.LogPath)
+	if err != nil {
+		t.Fatalf("reading build.log: %v", err)
+	}
+	if len(data) == 0 {
+		t.Error("expected non-empty build.log")
+	}
+}
+
 // Suppress "unused import" lint if platformSleepArgs isn't used in all branches.
 var _ = fmt.Sprintf
 var _ = platformSleepArgs

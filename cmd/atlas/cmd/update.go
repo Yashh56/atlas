@@ -30,7 +30,7 @@ var updateCmd = &cobra.Command{
 
 		cliutil.Info(fmt.Sprintf("Downloading Atlas %s...", rel.TagName))
 
-		err = updater.PerformUpdate(rel)
+		err = updater.PerformUpdateContext(cmd.Context(), rel)
 		if err != nil {
 			cliutil.Error(fmt.Sprintf("Failed to install update: %v", err))
 			os.Exit(1)

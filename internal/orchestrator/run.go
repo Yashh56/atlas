@@ -64,6 +64,9 @@ type RunOptions struct {
 	AutoRollback   bool
 	JSONMode       bool
 	StrictEnv      bool
+	BuildCommand   string
+	TestCommand    string
+	HealthCheck    deploy.HealthCheckOptions
 }
 
 // PipelineSummary is emitted to stdout on run completion when JSONMode is enabled.
@@ -602,9 +605,10 @@ func executeBuildLoop(
 	// Django precondition checks: fail fast before loop
 	if framework == "django" {
 		chk := tools.CheckDjango{
-			WorkspaceRoot: ws.Root,
-			IsDeploy:      opts.Action.IsDeploy(),
-			ProviderName:  providerName,
+			WorkspaceRoot:   ws.Root,
+			IsDeploy:        opts.Action.IsDeploy(),
+			ProviderName:    providerName,
+			HealthCheckPath: opts.HealthCheck.Path,
 		}
 		if res, err := chk.Execute(ctx, sess); err != nil {
 			return err
@@ -697,7 +701,7 @@ func executeBuildLoop(
 		var buildResult tools.ToolResult
 		var err error
 
-		if framework == "django" {
+		if framework == "django" && opts.BuildCommand == "" {
 			valTool := tools.ValidateDjangoBuild{
 				WorkspaceRoot: ws.Root,
 				SessionDir:    sessDir,
@@ -706,16 +710,22 @@ func executeBuildLoop(
 			buildResult, err = valTool.Execute(ctx, sess)
 		} else {
 			buildTool := tools.RunBuildCommand{
-				WorkspaceRoot:  ws.Root,
-				Framework:      framework,
-				PackageManager: packageManager,
-				SessionDir:     sessDir,
+				WorkspaceRoot:   ws.Root,
+				Framework:       framework,
+				PackageManager:  packageManager,
+				CommandOverride: opts.BuildCommand,
+				SessionDir:      sessDir,
 			}
 			buildResult, err = buildTool.Execute(ctx, sess)
 		}
 
 		if !opts.JSONMode && spinner != nil {
 			spinner.Stop()
+		}
+
+		if ctx.Err() != nil {
+			revertBackups(ws.Root, sessDir)
+			return ctx.Err()
 		}
 
 		if err != nil {
@@ -947,10 +957,11 @@ func executeTests(
 		fmt.Printf("%s Running tests...\n", styleArrow)
 	}
 	testTool := tools.RunTests{
-		WorkspaceRoot:  ws.Root,
-		Framework:      framework,
-		PackageManager: packageManager,
-		SessionDir:     sessDir,
+		WorkspaceRoot:   ws.Root,
+		Framework:       framework,
+		PackageManager:  packageManager,
+		CommandOverride: opts.TestCommand,
+		SessionDir:      sessDir,
 	}
 	testResult, testErr := testTool.Execute(ctx, sess)
 	if testErr != nil {
@@ -1074,7 +1085,7 @@ func executeDeploy(
 		fmt.Printf("\n%s\n\n", cliutil.FormatBox(fmt.Sprintf("%s Deployed successfully to %s", cliutil.IconSuccess, cliutil.StyleHighlight.Render(deployRes.URL))))
 		fmt.Printf("%s Running post-deployment health check...\n", styleArrow)
 	}
-	healthErr := provider.HealthCheck(ctx, deployRes)
+	healthErr := runHealthCheck(ctx, provider, deployRes, opts.HealthCheck)
 
 	if healthErr == nil {
 		if !opts.JSONMode {
@@ -1116,7 +1127,7 @@ func executeDeploy(
 			if !opts.JSONMode {
 				fmt.Printf("%s Rollback executed. Verifying health...\n", styleArrow)
 			}
-			rbHealthErr := provider.HealthCheck(ctx, dep.LastHealthyDeployment)
+			rbHealthErr := runHealthCheck(ctx, provider, dep.LastHealthyDeployment, opts.HealthCheck)
 			if rbHealthErr != nil {
 				return fmt.Errorf("rolled back deployment failed health check: %w", rbHealthErr)
 			}
@@ -1136,4 +1147,11 @@ func executeDeploy(
 	_ = SavePlanner(sessDir, planner)
 
 	return nil
+}
+
+func runHealthCheck(ctx context.Context, provider deploy.Provider, res *deploy.Deployment, opts deploy.HealthCheckOptions) error {
+	if opts.Path != "" || len(opts.ExpectedStatuses) > 0 || opts.Timeout > 0 {
+		return deploy.HTTPHealthCheckWithOptions(ctx, res.URL, opts)
+	}
+	return provider.HealthCheck(ctx, res)
 }

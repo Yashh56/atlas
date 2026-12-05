@@ -150,3 +150,38 @@ func TestExecuteBuildLoop_Ceiling_FixAttemptsExhaustedNoPatch(t *testing.T) {
 		t.Errorf("expected planner step 'escalated', got: %s", planner.CurrentStep)
 	}
 }
+
+func TestExecuteBuildLoop_CancelledBuildReturnsContextCanceled(t *testing.T) {
+	tempDir := t.TempDir()
+	sessDir := t.TempDir()
+
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg", "scripts": {"build": "echo ok"}}`), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "node_modules"), 0755)
+
+	ws := &workspace.Workspace{Root: tempDir, Exists: true}
+	sess := session.New(tempDir)
+	planner := NewPlanner("deploy")
+
+	llmCalled := false
+	llm := &mockLLMModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			llmCalled = true
+			return &provider.GenerateResult{Text: "{}", FinishReason: provider.FinishStop}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	opts := RunOptions{JSONMode: true}
+	err := executeBuildLoop(ctx, ws, sess, sessDir, planner, llm, nil, "react", "npm", "railway", opts)
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled, got: %v", err)
+	}
+	if llmCalled {
+		t.Error("expected FixCode / LLM not to be invoked on cancelled context")
+	}
+	if retry, ok := planner.Retries["fix_and_rebuild"]; ok && retry.Count > 0 {
+		t.Errorf("expected no retry recorded on cancelled context, got count %d", retry.Count)
+	}
+}

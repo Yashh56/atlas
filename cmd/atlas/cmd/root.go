@@ -2,12 +2,14 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/huh"
 	"github.com/joho/godotenv"
@@ -15,6 +17,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Yashh56/atlas/internal/cliutil"
+	"github.com/Yashh56/atlas/internal/config"
+	"github.com/Yashh56/atlas/internal/deploy"
 	"github.com/Yashh56/atlas/internal/orchestrator"
 	"github.com/Yashh56/atlas/internal/updater"
 	"github.com/Yashh56/atlas/internal/version"
@@ -34,6 +38,9 @@ var (
 	autoRollbackFlag   bool
 	nonInteractiveFlag bool
 	jsonFlag           bool
+	healthPathFlag     string
+	healthStatusFlag   []int
+	healthTimeoutFlag  time.Duration
 )
 
 // supportedProviders contains deployment providers supported in v0.2.0+.
@@ -72,6 +79,11 @@ var latestRelease *updater.Release
 
 // Execute is the entry point called from main.
 func Execute() error {
+	return ExecuteContext(context.Background())
+}
+
+// ExecuteContext runs the root command with the provided context.
+func ExecuteContext(ctx context.Context) error {
 	isUpdateCmd := len(os.Args) > 1 && os.Args[1] == "update"
 
 	if !isUpdateCmd {
@@ -83,7 +95,7 @@ func Execute() error {
 		}()
 	}
 
-	err := rootCmd.Execute()
+	err := rootCmd.ExecuteContext(ctx)
 
 	if latestRelease != nil && !isUpdateCmd && !jsonFlag {
 		fmt.Printf("\n%s A new version of Atlas is available: %s -> %s\n", cliutil.StyleHighlight.Render("UPDATE:"), version.Version, latestRelease.TagName)
@@ -106,6 +118,9 @@ func init() {
 	rootCmd.Flags().BoolVar(&autoRollbackFlag, "auto-rollback-on-unhealthy", false, "automatically rollback without prompting if post-deploy health check fails")
 	rootCmd.Flags().BoolVarP(&nonInteractiveFlag, "yes", "y", false, "auto-approve deployment and run non-interactively without prompting")
 	rootCmd.Flags().BoolVar(&nonInteractiveFlag, "non-interactive", false, "run non-interactively without prompting (alias for -y/--yes)")
+	rootCmd.Flags().StringVar(&healthPathFlag, "health-path", "", "custom HTTP path for post-deployment health check (e.g. /api/health)")
+	rootCmd.Flags().IntSliceVar(&healthStatusFlag, "health-status", nil, "expected HTTP status code(s) for health check (e.g. 200,204)")
+	rootCmd.Flags().DurationVar(&healthTimeoutFlag, "health-timeout", 0, "per-request timeout for health check (e.g. 10s)")
 
 	rootCmd.PersistentFlags().BoolVar(&jsonFlag, "json", false, "output in machine-readable JSON format")
 
@@ -238,6 +253,12 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	projectCfg, err := config.LoadProject(ws.Root)
+	if err != nil {
+		return err
+	}
+	buildCommand, testCommand := applyProjectConfig(cmd, projectCfg)
+
 	needsWizard := isInteractive && (deployModel == "" || deployAction == "" || (actionNeedsProvider(orchestrator.Action(deployAction)) && deployProvider == ""))
 
 	if needsWizard {
@@ -284,6 +305,15 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	for _, code := range healthStatusFlag {
+		if code < 100 || code > 599 {
+			return fmt.Errorf("invalid --health-status %d: HTTP status code must be between 100 and 599", code)
+		}
+	}
+	if healthTimeoutFlag < 0 {
+		return fmt.Errorf("invalid --health-timeout %s: duration must not be negative", healthTimeoutFlag)
+	}
+
 	opts := orchestrator.RunOptions{
 		AllowDirty:     deployAllowDirty,
 		ModelOverride:  deployModel,
@@ -294,8 +324,54 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		AutoRollback:   autoRollbackFlag,
 		JSONMode:       jsonFlag,
 		StrictEnv:      strictEnvFlag,
+		BuildCommand:   buildCommand,
+		TestCommand:    testCommand,
+		HealthCheck: deploy.HealthCheckOptions{
+			Path:             healthPathFlag,
+			ExpectedStatuses: healthStatusFlag,
+			Timeout:          healthTimeoutFlag,
+		},
 	}
 	return orchestrator.Run(cmd.Context(), path, strings.ToLower(deployProvider), opts)
+}
+
+func applyProjectConfig(cmd *cobra.Command, projectCfg *config.ProjectConfig) (buildCommand, testCommand string) {
+	if projectCfg == nil {
+		return "", ""
+	}
+	if !cmd.Flags().Changed("provider") && projectCfg.Provider != "" {
+		deployProvider = projectCfg.Provider
+	}
+	if !cmd.Flags().Changed("action") && projectCfg.Action != "" {
+		deployAction = projectCfg.Action
+	}
+	if !cmd.Flags().Changed("model") && projectCfg.Model != "" {
+		deployModel = projectCfg.Model
+	}
+	if !cmd.Flags().Changed("allow-dirty") && projectCfg.AllowDirty != nil {
+		deployAllowDirty = *projectCfg.AllowDirty
+	}
+	if !cmd.Flags().Changed("strict-env") && projectCfg.StrictEnv != nil {
+		strictEnvFlag = *projectCfg.StrictEnv
+	}
+	if !cmd.Flags().Changed("auto-rollback-on-unhealthy") && projectCfg.AutoRollback != nil {
+		autoRollbackFlag = *projectCfg.AutoRollback
+	}
+	if !cmd.Flags().Changed("output-dir") && projectCfg.Build.OutputDir != "" {
+		outputDirFlag = projectCfg.Build.OutputDir
+	}
+	if !cmd.Flags().Changed("health-path") && projectCfg.HealthCheck.Path != "" {
+		healthPathFlag = projectCfg.HealthCheck.Path
+	}
+	if !cmd.Flags().Changed("health-status") && len(projectCfg.HealthCheck.Status) > 0 {
+		healthStatusFlag = projectCfg.HealthCheck.Status
+	}
+	if !cmd.Flags().Changed("health-timeout") {
+		if d := projectCfg.HealthCheck.ParsedTimeout(); d > 0 {
+			healthTimeoutFlag = d
+		}
+	}
+	return projectCfg.Build.Command, projectCfg.Test.Command
 }
 
 func hasRootAppFramework(root string, isMonorepoRoot bool) bool {

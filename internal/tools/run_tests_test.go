@@ -139,5 +139,48 @@ func TestRunTests_UnknownFramework(t *testing.T) {
 	}
 }
 
+func TestRunTests_CommandOverride(t *testing.T) {
+	sessDir := t.TempDir()
+	workspace := t.TempDir()
+
+	overrideCmd := "echo custom-test-ok"
+	tool := tools.RunTests{
+		WorkspaceRoot:   workspace,
+		Framework:       "unknown-framework",
+		CommandOverride: overrideCmd,
+		SessionDir:      sessDir,
+	}
+
+	result, err := tool.Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("expected Success=true, got Error=%q", result.Error)
+	}
+
+	var ts struct {
+		Command  string `json:"command"`
+		ExitCode int    `json:"exit_code"`
+		LogPath  string `json:"log_path"`
+	}
+	if err := state.LoadJSON(sessDir, "test.json", &ts); err != nil {
+		t.Fatalf("Load test.json: %v", err)
+	}
+	if ts.Command != overrideCmd {
+		t.Errorf("test.json command = %q, want %q", ts.Command, overrideCmd)
+	}
+	if ts.ExitCode != 0 {
+		t.Errorf("test.json exit_code = %d, want 0", ts.ExitCode)
+	}
+	data, err := os.ReadFile(ts.LogPath)
+	if err != nil {
+		t.Fatalf("reading test.log: %v", err)
+	}
+	if len(data) == 0 {
+		t.Error("expected non-empty test.log")
+	}
+}
+
 var _ = fmt.Sprintf
 var _ = orchestrator.Run

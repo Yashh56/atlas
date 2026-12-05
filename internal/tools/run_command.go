@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -16,9 +17,11 @@ import (
 
 // RunCommand executes an arbitrary command and captures combined stdout+stderr.
 type RunCommand struct {
-	Command string   // executable name or path
-	Args    []string // arguments passed to the executable
-	Dir     string   // working directory; "" means current directory
+	Command          string   // executable name or path
+	Args             []string // arguments passed to the executable
+	Dir              string   // working directory; "" means current directory
+	Env              []string // additional environment variables ("KEY=VALUE") appended to os.Environ()
+	KillProcessGroup bool     // kill the entire process group/tree on context cancellation
 }
 
 // Name returns the canonical tool identifier.
@@ -49,6 +52,13 @@ func (r RunCommand) Execute(ctx context.Context, _ *session.Session) (ToolResult
 
 	cmd := exec.CommandContext(ctx, cmdName, args...)
 	cmd.Dir = r.Dir
+	cmd.WaitDelay = 3 * time.Second
+	if len(r.Env) > 0 {
+		cmd.Env = append(os.Environ(), r.Env...)
+	}
+	if r.KillProcessGroup {
+		configureProcessGroup(cmd)
+	}
 
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -59,6 +69,18 @@ func (r RunCommand) Execute(ctx context.Context, _ *session.Session) (ToolResult
 	output := buf.String()
 
 	if runErr == nil {
+		return ToolResult{
+			Success:  true,
+			Output:   output,
+			Duration: duration,
+		}, nil
+	}
+
+	// If the process exited cleanly (code 0) and ctx wasn't cancelled, but a
+	// descendant held stdout/stderr open past WaitDelay, treat it as success.
+	// Output buffered up to WaitDelay is preserved and later descendant pipe
+	// writes are dropped.
+	if errors.Is(runErr, exec.ErrWaitDelay) && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
 		return ToolResult{
 			Success:  true,
 			Output:   output,

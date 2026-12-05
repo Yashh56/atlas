@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,9 +30,10 @@ type buildJSON struct {
 // RunBuildCommand resolves the build command from framework/package-manager,
 // executes it, streams output to a log file, and writes build.json.
 type RunBuildCommand struct {
-	WorkspaceRoot  string
-	Framework      string
-	PackageManager string
+	WorkspaceRoot   string
+	Framework       string
+	PackageManager  string
+	CommandOverride string
 	// SessionDir is where build.json and logs/ will be written.
 	SessionDir string
 }
@@ -45,56 +47,68 @@ func (r RunBuildCommand) Execute(ctx context.Context, s *session.Session) (ToolR
 
 	var cmdBin string
 	var cmdArgs []string
+	var commandStr string
+	var cmdEnv []string
+	var killProcessGroup bool
 
-	// 1. Check for a custom build.sh script override first
-	if _, err := os.Stat(filepath.Join(r.WorkspaceRoot, "build.sh")); err == nil {
-		cmdBin = "bash"
-		cmdArgs = []string{"build.sh"}
-	} else {
-		// 2. Resolve the command natively from framework
-		var err error
-		cmdBin, cmdArgs, err = build.ResolveBuildCommand(r.Framework, r.PackageManager)
-		if err != nil {
-			return ToolResult{
-				Success:  false,
-				Error:    err.Error(),
-				Duration: time.Since(startedAt),
-			}, nil
+	if override := strings.TrimSpace(r.CommandOverride); override != "" {
+		cmdBin, cmdArgs = shellCommand(override)
+		commandStr = override
+		killProcessGroup = true
+		if venvDir := build.ResolveVenvBinDir(r.WorkspaceRoot); venvDir != "" {
+			cmdEnv = []string{"PATH=" + venvDir + string(os.PathListSeparator) + os.Getenv("PATH")}
 		}
-	}
-
-	// Check if package.json has a build script for JS/TS projects
-	if r.PackageManager != "" && r.Framework != "go" {
-		pkgPath := filepath.Join(r.WorkspaceRoot, "package.json")
-		if data, err := os.ReadFile(pkgPath); err == nil {
-			var pkg struct {
-				Scripts map[string]string `json:"scripts"`
+	} else {
+		// 1. Check for a custom build.sh script override first
+		if _, err := os.Stat(filepath.Join(r.WorkspaceRoot, "build.sh")); err == nil {
+			cmdBin = "bash"
+			cmdArgs = []string{"build.sh"}
+		} else {
+			// 2. Resolve the command natively from framework
+			var err error
+			cmdBin, cmdArgs, err = build.ResolveBuildCommand(r.Framework, r.PackageManager)
+			if err != nil {
+				return ToolResult{
+					Success:  false,
+					Error:    err.Error(),
+					Duration: time.Since(startedAt),
+				}, nil
 			}
-			if err := json.Unmarshal(data, &pkg); err == nil {
-				if pkg.Scripts["build"] == "" {
-					return ToolResult{
-						Success:  true,
-						Output:   "no build required (no build script in package.json)",
-						Duration: time.Since(startedAt),
-					}, nil
+		}
+
+		// Check if package.json has a build script for JS/TS projects
+		if r.PackageManager != "" && r.Framework != "go" {
+			pkgPath := filepath.Join(r.WorkspaceRoot, "package.json")
+			if data, err := os.ReadFile(pkgPath); err == nil {
+				var pkg struct {
+					Scripts map[string]string `json:"scripts"`
+				}
+				if err := json.Unmarshal(data, &pkg); err == nil {
+					if pkg.Scripts["build"] == "" {
+						return ToolResult{
+							Success:  true,
+							Output:   "no build required (no build script in package.json)",
+							Duration: time.Since(startedAt),
+						}, nil
+					}
 				}
 			}
 		}
-	}
 
-	if cmdBin == "" {
-		return ToolResult{
-			Success:  true,
-			Output:   "no build required",
-			Duration: time.Since(startedAt),
-		}, nil
-	}
+		if cmdBin == "" {
+			return ToolResult{
+				Success:  true,
+				Output:   "no build required",
+				Duration: time.Since(startedAt),
+			}, nil
+		}
 
-	if (r.Framework == "python" || r.Framework == "django" || r.Framework == "fastapi" || r.Framework == "flask") && cmdBin == "python" {
-		cmdBin = build.ResolvePythonBinary(r.WorkspaceRoot, cmdBin)
-	}
+		if (r.Framework == "python" || r.Framework == "django" || r.Framework == "fastapi" || r.Framework == "flask") && cmdBin == "python" {
+			cmdBin = build.ResolvePythonBinary(r.WorkspaceRoot, cmdBin)
+		}
 
-	commandStr := cmdBin + " " + strings.Join(cmdArgs, " ")
+		commandStr = cmdBin + " " + strings.Join(cmdArgs, " ")
+	}
 
 	// Prepare log file.
 	logsDir := filepath.Join(r.SessionDir, "logs")
@@ -112,7 +126,13 @@ func (r RunBuildCommand) Execute(ctx context.Context, s *session.Session) (ToolR
 	defer cancel()
 
 	// Run via RunCommand, capturing combined output.
-	rc := RunCommand{Command: cmdBin, Args: cmdArgs, Dir: r.WorkspaceRoot}
+	rc := RunCommand{
+		Command:          cmdBin,
+		Args:             cmdArgs,
+		Dir:              r.WorkspaceRoot,
+		Env:              cmdEnv,
+		KillProcessGroup: killProcessGroup,
+	}
 	result, _ := rc.Execute(buildCtx, s)
 
 	duration := result.Duration
@@ -198,4 +218,11 @@ func ReadTailLines(path string, n int) (string, error) {
 		}
 	}
 	return strings.Join(lines, "\n"), scanner.Err()
+}
+
+func shellCommand(command string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "cmd", []string{"/C", command}
+	}
+	return "sh", []string{"-c", command}
 }

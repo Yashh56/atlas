@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Yashh56/atlas/internal/session"
 	"github.com/Yashh56/atlas/internal/tools"
@@ -62,6 +63,40 @@ func TestRunCommand_ContextCancelled(t *testing.T) {
 	}
 	if result.Success {
 		t.Error("expected Success=false for cancelled context")
+	}
+}
+
+func TestRunCommand_ShellOverrideCancelReturnsPromptly(t *testing.T) {
+	var cmd string
+	var args []string
+	if runtime.GOOS == "windows" {
+		cmd = "cmd"
+		args = []string{"/C", "ping -n 30 127.0.0.1"}
+	} else {
+		cmd = "sh"
+		args = []string{"-c", "sleep 30"}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	tool := tools.RunCommand{
+		Command:          cmd,
+		Args:             args,
+		KillProcessGroup: true,
+	}
+	result, err := tool.Execute(ctx, &session.Session{})
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	if result.Success {
+		t.Error("expected Success=false when shell override is cancelled")
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("expected cancelled shell override to return promptly, took %v", elapsed)
 	}
 }
 
