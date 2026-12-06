@@ -7,12 +7,23 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const atlasLogo = "\n" +
-	"    ▲    \n" +
-	"   ▲ ▲   \n" +
-	"  ▲▲▲▲▲  \n" +
-	" ▲     ▲ \n" +
-	"▲       ▲"
+const atlasLogo = `
+
+                 ▒▒
+               ░▓██▓░
+              ▒██████▒
+             ▒████████▓░
+           ░▓██████████▓░
+          ▒██████████████░
+         ▒████████████████▒
+        ▓██████████████████▓
+      ░██████████████████████░
+     ░▓▓▓▓▓▓██████████████████▒
+    ▒▓▓▓▒░     ░▓██████████████▓
+   ▒▓▒░            ░▒▒▒▒▒░    ▒▓▓
+ ░▒░                            ░▓░
+                                   ░
+`
 
 // PrintWelcome prints a side-by-side logo and description.
 func PrintWelcome() {
@@ -22,8 +33,8 @@ func PrintWelcome() {
 		Render(strings.TrimPrefix(atlasLogo, "\n"))
 
 	title := StyleTitle.Render("Atlas")
-	subtitle := StyleHighlight.Render("Autonomous deployment agent")
-	desc := StyleBody.Render("Atlas is a CLI tool that autonomously deploys your projects.")
+	subtitle := StyleHighlight.Render("Self-healing deployment pipeline")
+	desc := StyleBody.Render("Atlas is a CLI tool for self-healing builds and deployments.")
 	helpMsg := StyleMuted.Render("Run 'atlas --help' to see available commands.")
 
 	text := lipgloss.JoinVertical(lipgloss.Left,
