@@ -75,6 +75,15 @@
         ]
       },
       {
+        "group": "Internals",
+        "collapsible": true,
+        "pages": [
+          "architecture",
+          "credentials-auth",
+          "state-management"
+        ]
+      },
+      {
         "group": "Guides",
         "collapsible": true,
         "pages": [
@@ -108,15 +117,6 @@
             "page": "providers/vercel",
             "title": "Vercel"
           }
-        ]
-      },
-      {
-        "group": "Internals",
-        "collapsible": true,
-        "pages": [
-          "architecture",
-          "credentials-auth",
-          "state-management"
         ]
       }
     ]
