@@ -16,7 +16,7 @@ Atlas is a deterministic deployment pipeline with **one bounded AI step**: `FixC
 3. **Skill Prompt Loading**: `FixCode` loads `.atlas/skills/fix_build.md` from your workspace if present, otherwise falling back to the embedded `skills.DefaultFixBuildSkill`.
 4. **Bounded Context Construction**:
    - Reads the last **40 lines** of `build.log`.
-   - Includes any file previously modified in the loop (`ForceIncludeFile`), the file extracted from the compiler error, and nearby project files up to a **12,000-byte** (`12 KB`) budget.
+   - Includes the file extracted from the compiler error in full (which may exceed 12 KB) and collects additional nearby project files up to a **12,000-byte** (`12 KB`) threshold; if a previous `FixCode` pass set `ForceIncludeFile` and has not yet cleared it, that file is included as well.
 5. **Structured Patch Generation**: The LLM returns a `FixResponse` JSON object:
    ```json
    {
@@ -31,7 +31,10 @@ Atlas is a deterministic deployment pipeline with **one bounded AI step**: `FixC
 ```mermaid
 flowchart TD
     A["RunBuildCommand (max 5 attempts)"] --> B{"exit_code == 0?"}
-    B -->|Yes| C["Proceed to Deploy"]
+    B -->|Yes| C{"action == test-and-deploy?"}
+    C -->|Yes| T["executeTests (RunTests)"]
+    T --> D1["Proceed to Deploy"]
+    C -->|No| D1
     B -->|No| D["Check deterministic fix (go mod tidy / pm install)"]
     D --> E{"Fixed deterministically?"}
     E -->|Yes| A
@@ -54,9 +57,9 @@ To prevent runaway token spend or infinite loops, the orchestrator enforces hard
 |---|---|
 | `maxTotalBuildAttempts` | **5** total build executions per run |
 | `maxLLMFixes` | **4** repair attempts on a repeating failure |
-| `maxTotalLLMFixes` | **8** total LLM calls across the run |
+| `maxTotalLLMFixes` | **8** total `FixCode` executions across the run (internal retries may make additional LLM calls) |
 | **Stuck-loop detection** | Computes normalized SHA-256 signatures of error tails; if identical compiler errors repeat, Atlas stops early instead of burning remaining budget |
-| **Snapshot restore (`revertBackups`)** | Restores modified files from `.atlas/sessions/<id>/backups/` on exhaustion, stuck loop, or `Ctrl-C` cancellation |
+| **Snapshot restore (`revertBackups`)** | Restores snapshotted modified files from `.atlas/sessions/<id>/backups/` on exhaustion, stuck loop, or `Ctrl-C` inside the build loop; does not delete newly created files (inspect `git status` for untracked files) |
 
 ---
 

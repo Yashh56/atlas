@@ -99,9 +99,9 @@ Atlas will interactively ask you to choose a provider (e.g., Vercel), authentica
 | Astro, SvelteKit, Nuxt, Remix | ✅ | Auto-detected via config/deps |
 | Express / Node.js | ✅ | Backend services (Render / Railway) |
 | Django | ✅ | Pre-flight checks + Render PostgreSQL |
-| FastAPI, Flask, Python | ✅ | `requirements.txt`, `uv`, `poetry`, `Pipfile` |
+| FastAPI, Flask, Python | ✅ | Detects `requirements.txt`, `uv.lock`, `poetry.lock`, and `Pipfile`; builds require `requirements.txt` (`pip`) |
 | Go (`go.mod`) | ✅ | `go build` + `go test` |
-| Rust (`Cargo.toml`) | ✅ | `cargo build --release` |
+| Rust (`Cargo.toml`) | ❌ | Planned — requires custom `build.command` in `atlas.yaml` or `--build-cmd` |
 
 ### Deployment Providers
 

@@ -57,7 +57,7 @@ Following a successful deployment, Atlas runs an HTTP Health Check against the n
 | Capability | Status | Notes |
 | :--- | :--- | :--- |
 | **Static & Frontend Apps** | Supported | Next.js, React, Vite, Astro, SvelteKit, Nuxt, Vue |
-| **Backend Services / Databases** | Unsupported | Use Render or Railway for long-running APIs and Postgres |
-| **Clean Git / Remote Push Required** | No | Deploys local workspace directly via Vercel CLI |
+| **Backend Services / Databases** | Experimental (Express/Node.js serverless) / Unsupported (long-running APIs & DBs) | Express/Node.js requires serverless config; use Render or Railway for long-running APIs and Postgres |
+| **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Deploys local workspace directly via Vercel CLI; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
 | **Synthetic Health Checks** | Supported | HTTP status check after deploy (`atlas.yaml` customizable) |
-| **Automated Rollback** | Supported | `vercel rollback <URL> --yes` |
+| **Automated Rollback** | Unsupported (cross-run) | Each run starts a fresh `DeploymentState` (`LastHealthyDeployment` is `nil`), so cross-run automatic rollback does not trigger yet |

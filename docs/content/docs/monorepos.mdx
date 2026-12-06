@@ -33,7 +33,7 @@ atlas . --workspace @acme/api --provider railway
 atlas . --dir apps/web --provider vercel
 ```
 
-If you run `atlas .` interactively at a monorepo root with multiple packages and no targeting flag, Atlas prompts you to pick a package. In headless CI mode (`--yes` or `--json`), omitting `--dir` or `--workspace` fails fast with a clear list of discovered packages.
+If you run `atlas .` at a monorepo root that also contains a recognized app marker (`hasRootAppFramework`), Atlas uses the root app without prompting or rejecting an omitted target—pass `--dir` or `--workspace` explicitly when you intend to deploy a child package. If the root has no app marker and multiple packages are found, `atlas .` prompts interactively to pick a package, while headless CI mode (`--yes` or `--json`) fails fast with the discovered package list.
 
 ---
 

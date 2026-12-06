@@ -5,11 +5,11 @@ description: How Atlas uses strictly isolated, project-local JSON context files 
 
 # State Management
 
-Atlas executes a multi-step pipeline (`Analyze → Test → Build → Fix → Deploy → Health Check`). Instead of passing around a massive, monolithic context object in memory, Atlas relies on a **Context Splitting** pattern. State is entirely file-backed, decoupled, and strictly scoped to individual sessions.
+Atlas executes a multi-step pipeline (`Analyze → Build → Fix → Test → Deploy → Health Check`, where tests run after the build/fix loop only for `--action test` or `--action test-and-deploy`). Instead of passing around a massive, monolithic context object in memory, Atlas relies on a **Context Splitting** pattern. State is entirely file-backed, decoupled, and strictly scoped to individual sessions.
 
 ## Session Lifecycle
 
-Whenever you run `atlas`, Atlas creates a new, isolated **Session**. Sessions are entirely project-local and live inside your repository under `.atlas/sessions/`:
+Whenever you run the deployment pipeline (`atlas [path]`) and setup/authentication checks pass, Atlas creates a new, isolated **Session**. Sessions are entirely project-local and live inside your repository under `.atlas/sessions/`:
 
 ```text
 .atlas/
@@ -30,7 +30,7 @@ Whenever you run `atlas`, Atlas creates a new, isolated **Session**. Sessions ar
 
 The `latest` file stores the most recent session ID, and `session.json` acts as the root tracker for identity, workspace path, timestamps, and overall execution status (`created`, `running`, `done`, or `failed`).
 
-> **Security boundary:** Atlas never writes API tokens, passwords, or `.env` secret values into any `.atlas/sessions/**` JSON file. Credentials live in your OS keychain (`credentials.Store`) or environment variables.
+> **Security boundary:** Credentials live in your OS keychain (`credentials.Store`), environment variables, or—on headless systems without a keychain backend—in `secrets.fallback.json` with `0600` Unix permissions (see [Credentials & Auth](/docs/credentials-auth)). Always review workspace-derived metadata (commands, paths, and build/test logs) before sharing `.atlas/sessions/**` artifacts externally.
 
 ## Session Data Model
 
@@ -166,7 +166,7 @@ Written by `RunBuildCommand` after each build attempt:
 
 ### `test.json`
 
-Written by `RunTests` when a test suite runs prior to build/deploy:
+Written by `RunTests` after the build/fix loop when `--action test` or `--action test-and-deploy` is used (skipped for the default `deploy` action):
 
 ```json
 {
@@ -201,9 +201,9 @@ Owned by the orchestrator to track step progression, retry ceilings (`fix_and_re
     "occurred_at": null
   },
   "token_usage": {
-    "input_tokens": 1840,
-    "output_tokens": 215,
-    "total_tokens": 2055
+    "InputTokens": 1840,
+    "OutputTokens": 215,
+    "TotalTokens": 2055
   }
 }
 ```

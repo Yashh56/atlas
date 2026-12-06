@@ -138,7 +138,7 @@ The central loop. Stages:
 
 When invoked with `--json`, the orchestrator suppresses interactive terminal banners, spinners, and ANSI formatting, emitting a structured `PipelineSummary` JSON document on stdout with execution metadata (`session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, `error`).
 
-On build exhaustion, stuck-loop detection, or context cancellation (`Ctrl-C`), the orchestrator calls `revertBackups` to restore any files modified by `FixCode` from `.atlas/sessions/<id>/backups/`. Dirty working trees that were optionally stashed before the run are restored via `git stash pop` after deployment completes. Live cloud rollbacks (`provider.Rollback`) are separate and only target `LastHealthyDeployment` when post-deploy health checks fail.
+On build exhaustion, stuck-loop detection, or context cancellation (`Ctrl-C`) handled inside the build/fix loop, the orchestrator calls `revertBackups` to restore any files modified by `FixCode` from `.atlas/sessions/<id>/backups/`. Cancellation after the build loop completes (including during deployment) can leave `FixCode` patches in the workspace. Dirty working trees that were optionally stashed before the run are restored via `git stash pop` after deployment completes. Live cloud rollbacks (`provider.Rollback`) are separate and only target `LastHealthyDeployment` when post-deploy health checks fail.
 
 ---
 

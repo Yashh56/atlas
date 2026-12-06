@@ -71,6 +71,6 @@ This is powered directly by the Netlify REST API `restore` endpoint. Atlas secur
 | :--- | :--- | :--- |
 | **Static & Frontend Apps** | Supported | React, Vite, Astro, SvelteKit, Vue, Next.js static export (`out/`) |
 | **Backend Services / Go / Python** | Unsupported | Netlify serves static publish directories only |
-| **Clean Git / Remote Push Required** | No | Uploads local publish directory via Netlify CLI |
+| **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Uploads local publish directory via Netlify CLI; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
 | **Synthetic Health Checks** | Supported | HTTP status check after deploy |
-| **Automated Rollback** | Supported | Netlify REST API `restore` to `LastHealthyDeployment` |
+| **Automated Rollback** | Unsupported (cross-run) | Each run starts a fresh `DeploymentState` (`LastHealthyDeployment` is `nil`), so cross-run automatic rollback does not trigger yet |

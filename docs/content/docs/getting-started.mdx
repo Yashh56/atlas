@@ -99,12 +99,14 @@ Status legend: **Supported** (implemented and verified in Atlas), **Experimental
 | Framework / Runtime | Vercel | Netlify | Render | Railway |
 | :--- | :--- | :--- | :--- | :--- |
 | **Next.js** | Supported | Supported (static export `out/`) | Supported | Supported |
-| **React / Vite / Astro / SvelteKit / Nuxt / Vue** | Supported | Supported | Supported (static site) | Supported |
+| **React / Vue** | Supported | Supported | Supported (static site) | Supported |
+| **Vite / Astro / SvelteKit / Nuxt** | Supported | Supported | Supported (web service, requires `start` script) | Supported |
 | **Express / Node.js** | Experimental (serverless config) | Unsupported | Supported | Supported |
-| **Django / FastAPI / Flask** | Unsupported | Unsupported | Supported | Supported (+ Postgres) |
+| **Django** | Unsupported | Unsupported | Supported | Supported (+ Postgres) |
+| **FastAPI / Flask** | Unsupported | Unsupported | Unsupported | Supported |
 | **Go** | Unsupported | Unsupported | Supported | Supported |
 | **Rust / Cargo** | Planned | Unsupported | Planned | Planned |
 
 ## Roadmap (Planned Integrations)
 
-- **External Coding-Agent CLIs (`claude`, `codex`)**: Planned on the roadmap as optional external fix engines; currently, all automated build fixes run through Atlas's built-in `FixCode` tool using your configured LLM API provider (`anthropic`, `openai`, `gemini`, `groq`, `mistral`, `xai`, or `ollama`).
+- **External Coding-Agent CLIs (`claude`, `codex`)**: Planned on the roadmap as optional external fix engines; currently, all automated build fixes run through Atlas's built-in `FixCode` tool using your configured LLM API provider (`anthropic`, `openai`, `gemini`, `groq`, `mistral`, `grok`, or `local`).

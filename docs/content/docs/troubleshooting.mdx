@@ -15,7 +15,7 @@ Use this symptom-based reference alongside `atlas doctor`, `atlas audit`, `atlas
 - **Diagnostic**:
   ```bash
   atlas doctor
-  atlas testllm . --model groq
+  atlas testllm . --provider groq
   ```
 - **Resolution**: Set your provider key via environment variable (`GROQ_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`) or store it with `atlas models set <provider>`.
 
@@ -33,7 +33,7 @@ Use this symptom-based reference alongside `atlas doctor`, `atlas audit`, `atlas
   ```bash
   atlas logs . --build
   ```
-- **Resolution**: Inspect the build log tail. Atlas automatically restores modified files from `.atlas/sessions/<id>/backups/` when the loop stops.
+- **Resolution**: Inspect the build log tail. Atlas automatically restores snapshotted modified files from `.atlas/sessions/<id>/backups/` when the loop stops, but does not delete newly created files—check `git status` for any untracked files after a failed repair.
 
 ### Missing `node_modules` or dependencies
 - **Cause**: Fresh clone without installed packages.
