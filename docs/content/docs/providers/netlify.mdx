@@ -64,3 +64,13 @@ Atlas auto-resolves your Netlify site for deployment:
 Once deployed, Atlas runs an automated HTTP health check. If your site returns server errors or 404s for the homepage, Atlas can instantly restore the previous working deploy.
 
 This is powered directly by the Netlify REST API `restore` endpoint. Atlas securely tracks the `deploy_id` of your `LastHealthyDeployment` and can swap the live alias back to it instantly upon health check failure.
+
+## Capability Summary
+
+| Capability | Status | Notes |
+| :--- | :--- | :--- |
+| **Static & Frontend Apps** | Supported | React, Vite, Astro, SvelteKit, Vue, Next.js static export (`out/`) |
+| **Backend Services / Go / Python** | Unsupported | Netlify serves static publish directories only |
+| **Clean Git / Remote Push Required** | No | Uploads local publish directory via Netlify CLI |
+| **Synthetic Health Checks** | Supported | HTTP status check after deploy |
+| **Automated Rollback** | Supported | Netlify REST API `restore` to `LastHealthyDeployment` |

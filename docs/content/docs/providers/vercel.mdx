@@ -51,3 +51,13 @@ Unlike some other deployment platforms, Vercel deployments via Atlas use the Ver
 Following a successful deployment, Atlas runs an HTTP Health Check against the new Vercel deployment URL. If the deployment is unhealthy (e.g., serving 500 errors):
 1. Atlas warns you and prompts to automatically rollback.
 2. If confirmed (or if `--auto-rollback-on-unhealthy` is set), Atlas uses the Vercel CLI (`vercel rollback <URL> --yes`) to instantly revert custom domains and routing to the last known healthy deployment.
+
+## Capability Summary
+
+| Capability | Status | Notes |
+| :--- | :--- | :--- |
+| **Static & Frontend Apps** | Supported | Next.js, React, Vite, Astro, SvelteKit, Nuxt, Vue |
+| **Backend Services / Databases** | Unsupported | Use Render or Railway for long-running APIs and Postgres |
+| **Clean Git / Remote Push Required** | No | Deploys local workspace directly via Vercel CLI |
+| **Synthetic Health Checks** | Supported | HTTP status check after deploy (`atlas.yaml` customizable) |
+| **Automated Rollback** | Supported | `vercel rollback <URL> --yes` |

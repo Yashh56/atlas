@@ -5,45 +5,176 @@ description: How Atlas uses strictly isolated, project-local JSON context files 
 
 # State Management
 
-Atlas executes a multi-step pipeline (`Analyze → Build → Fix → Deploy`). Instead of passing around a massive, monolithic context object in memory, Atlas relies on a **Context Splitting** pattern. State is entirely file-backed, decoupled, and strictly scoped to individual sessions.
+Atlas executes a multi-step pipeline (`Analyze → Test → Build → Fix → Deploy → Health Check`). Instead of passing around a massive, monolithic context object in memory, Atlas relies on a **Context Splitting** pattern. State is entirely file-backed, decoupled, and strictly scoped to individual sessions.
 
 ## Session Lifecycle
 
-Whenever you run `atlas deploy`, Atlas creates a new, isolated **Session**. Sessions are entirely project-local and live inside your repository under `.atlas/sessions/`:
+Whenever you run `atlas`, Atlas creates a new, isolated **Session**. Sessions are entirely project-local and live inside your repository under `.atlas/sessions/`:
 
 ```text
 .atlas/
   sessions/
-    sess_4b2c1f9e0a7d/
+    latest
+    sess_4b2c1f9e0a7d1234/
       session.json
       project.json
       build.json
+      test.json
+      planner.json
       deployment.json
+      backups/
+      logs/
+        build.log
+        test.log
 ```
 
-The `session.json` file acts as the root tracker, storing the unique ID, timestamps, and overall execution status (e.g., `running`, `failed`, `done`).
+The `latest` file stores the most recent session ID, and `session.json` acts as the root tracker for identity, workspace path, timestamps, and overall execution status (`created`, `running`, `done`, or `failed`).
 
-## Context Splitting
-
-Instead of a single `context.json` file that gets continuously appended to, Atlas splits state into separate files based on domain boundaries.
-
-Why? **Because only one part of the state changes at a time.**
-
-* **`project.json`**: Contains static facts about your codebase (Framework, Package Manager, Language). Once the Analyzer runs, this file never changes for the rest of the session. The Deploy tool can blindly read it without ever inspecting `package.json`.
-* **`build.json`**: Contains the executed build commands, exit codes, and log paths.
-* **`planner.json`**: Tracks the internal orchestrator's state, current retry counts, and next expected phases.
-* **`deployment.json`**: Contains the final output URL and environment metadata.
+> **Security boundary:** Atlas never writes API tokens, passwords, or `.env` secret values into any `.atlas/sessions/**` JSON file. Credentials live in your OS keychain (`credentials.Store`) or environment variables.
 
 ## The Tool Ownership Rule
 
-To guarantee deterministic behavior and prevent race conditions, Atlas enforces a strict ownership model over these context files. 
+To guarantee deterministic behavior and prevent race conditions, Atlas enforces a strict ownership model over session context files.
 
-**Each context file is owned by exactly one tool.**
+**Each context file is owned by one subsystem:**
 
-- `AnalyzeProject` → owns `project.json`
-- `RunBuildCommand` → owns `build.json`
-- `Orchestrator` → owns `planner.json` and `deployment.json`
+| File | Owner | Purpose |
+| :--- | :--- | :--- |
+| `session.json` | `session.Session` / Orchestrator | Session identity, workspace path, lifecycle status, timestamps |
+| `project.json` | `AnalyzeProject` (+ `GitValidate` for `git` block) | Static framework, language, package manager, Docker, and Git metadata |
+| `build.json` | `RunBuildCommand` | Last executed build command, exit code, duration, and `build.log` path |
+| `test.json` | `RunTests` | Last executed test command, exit code, duration, and `test.log` path |
+| `planner.json` | `Orchestrator` | Pipeline goal, completed/pending/failed steps, retry counters, errors, token usage |
+| `deployment.json` | `Orchestrator` | Target provider, URLs, approval state, health-check counters, rollback target |
 
-A tool is only allowed to **write** to the file it owns. It may **read** from any other file. For example, `RunBuildCommand` reads from `project.json` to determine what command to run, but it can never modify `project.json`.
+A tool is only allowed to **write** to the file it owns. It may **read** from any other file. For example, `RunBuildCommand` reads from `project.json` to resolve the build command, but it never modifies `project.json`. All writes go through atomic `.tmp` + rename persistence (`state.SaveJSON`).
 
-This abstraction eliminates complex state bugs and allows each step of the deployment pipeline to be tested in complete isolation.
+---
+
+## State File Schemas
+
+### `session.json`
+
+Tracks session identity and lifecycle status (`created`, `running`, `done`, `failed`):
+
+```json
+{
+  "id": "sess_4b2c1f9e0a7d1234",
+  "status": "done",
+  "workspace_path": "/path/to/my-app",
+  "created_at": "2026-12-06T18:00:00Z",
+  "updated_at": "2026-12-06T18:02:14Z"
+}
+```
+
+### `project.json`
+
+Populated by `AnalyzeProject` (and enriched with the `git` block by `GitValidate` and provider resource IDs where applicable):
+
+```json
+{
+  "framework": "nextjs",
+  "language": "typescript",
+  "runtime": null,
+  "package_manager": "pnpm",
+  "docker": false,
+  "git": {
+    "branch": "main",
+    "commit_sha": "a1b2c3d4e5f67890",
+    "is_clean": true,
+    "remote": "origin"
+  }
+}
+```
+
+Optional provider/framework metadata fields (`render_service_id`, `render_database_id`, `django_module`, `requires_database`) are included with `omitempty` when relevant.
+
+### `build.json`
+
+Written by `RunBuildCommand` after each build attempt:
+
+```json
+{
+  "command": "pnpm build",
+  "exit_code": 0,
+  "duration_ms": 4820,
+  "log_path": ".atlas/sessions/sess_4b2c1f9e0a7d1234/logs/build.log",
+  "started_at": "2026-12-06T18:00:12Z"
+}
+```
+
+### `test.json`
+
+Written by `RunTests` when a test suite runs prior to build/deploy:
+
+```json
+{
+  "command": "pnpm test",
+  "exit_code": 0,
+  "duration_ms": 2150,
+  "log_path": ".atlas/sessions/sess_4b2c1f9e0a7d1234/logs/test.log",
+  "started_at": "2026-12-06T18:00:05Z"
+}
+```
+
+### `planner.json`
+
+Owned by the orchestrator to track step progression, retry ceilings (`fix_and_rebuild`), last error, and cumulative LLM token usage:
+
+```json
+{
+  "goal": "build and deploy",
+  "current_step": "deploy",
+  "completed": ["analyze_project", "run_tests", "run_build"],
+  "pending": ["deploy", "health_check"],
+  "failed": [],
+  "retries": {
+    "fix_and_rebuild": {
+      "count": 1,
+      "max": 4
+    }
+  },
+  "error": {
+    "step": null,
+    "message": null,
+    "occurred_at": null
+  },
+  "token_usage": {
+    "input_tokens": 1840,
+    "output_tokens": 215,
+    "total_tokens": 2055
+  }
+}
+```
+
+### `deployment.json`
+
+Owned by the orchestrator to track deployment targets, approval, synthetic health checks, and rollback metadata:
+
+```json
+{
+  "provider": "vercel",
+  "environment": "production",
+  "deployment_url": "https://my-app-abc123.vercel.app",
+  "previous_deployment_url": "https://my-app-prev01.vercel.app",
+  "rollback_available": true,
+  "approval": {
+    "required": true,
+    "approved_by": "interactive-user",
+    "approved_at": "2026-12-06T18:01:20Z"
+  },
+  "health_check": {
+    "url": "https://my-app-abc123.vercel.app",
+    "expected_status": 200,
+    "attempts": 1,
+    "max_attempts": 3
+  },
+  "last_healthy_deployment": {
+    "URL": "https://my-app-prev01.vercel.app",
+    "Provider": "vercel",
+    "ProviderRef": "dpl_0123456789abcdef",
+    "DeployedAt": "2026-12-05T14:30:00Z",
+    "WorkspaceRoot": "/path/to/my-app"
+  }
+}
+```

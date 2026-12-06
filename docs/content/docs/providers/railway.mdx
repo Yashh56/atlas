@@ -54,3 +54,13 @@ Railway services do not expose public endpoints by default. During deployment, A
   ```bash
   atlas logs --provider railway
   ```
+
+## Capability Summary
+
+| Capability | Status | Notes |
+| :--- | :--- | :--- |
+| **Frontend & Full-Stack Apps** | Supported | Next.js, React, Vite, Astro, SvelteKit, Nuxt, Vue |
+| **Backend Services & Databases** | Supported | Node, Go, Python/Django + PostgreSQL (`railway add --database postgres`) |
+| **Clean Git / Remote Push Required** | No | Deploys via `railway up --detach` |
+| **Synthetic Health Checks** | Supported | Auto-provisions `*.up.railway.app` domain and checks HTTP status |
+| **Automated Rollback** | Supported | Triggers `railway redeploy` on `LastHealthyDeployment` |
