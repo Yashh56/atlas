@@ -1,0 +1,50 @@
+---
+title: Self-Healing Builds
+description: How Atlas diagnoses failed builds with FixCode, applies exact-match patches, detects stuck loops, and rolls back safely.
+---
+
+# Self-Healing Builds
+
+Atlas is a deterministic deployment pipeline with **one bounded AI step**: `FixCode`. When a local build passes, no LLM is called. When a build fails, Atlas enters a tightly bounded diagnose-and-repair loop.
+
+---
+
+## Repair Lifecycle
+
+1. **Build & Log Capture**: `RunBuildCommand` executes the resolved build command (or `build.command` from `atlas.yaml`) and writes output to `.atlas/sessions/<id>/logs/build.log`.
+2. **Deterministic Pre-Checks First**: Before calling an LLM, the orchestrator checks for common deterministic fixes—such as missing `go.sum` entries (`go mod tidy`) or missing JS dependencies (`<pm> install`).
+3. **Skill Prompt Loading**: `FixCode` loads `.atlas/skills/fix_build.md` from your workspace if present, otherwise falling back to the embedded `skills.DefaultFixBuildSkill`.
+4. **Bounded Context Construction**:
+   - Reads the last **40 lines** of `build.log`.
+   - Includes any file previously modified in the loop (`ForceIncludeFile`), the file extracted from the compiler error, and nearby project files up to a **12,000-byte** (`12 KB`) budget.
+5. **Structured Patch Generation**: The LLM returns a `FixResponse` JSON object:
+   ```json
+   {
+     "file": "src/App.tsx",
+     "old_str": "const count: string = 123;",
+     "new_str": "const count: string = \"123\";",
+     "reasoning": "Match string type annotation on count."
+   }
+   ```
+6. **Exact-Match Patching & Backup**: `PatchFile` snapshots the original file into `.atlas/sessions/<id>/backups/` and replaces `old_str` with `new_str` only if `old_str` matches uniquely. Full-file rewrites are never used.
+
+---
+
+## Loop Ceilings & Stuck-Loop Detection
+
+To prevent runaway token spend or infinite loops, the orchestrator enforces hard ceilings:
+
+| Guardrail | Limit / Behavior |
+|---|---|
+| `maxTotalBuildAttempts` | **5** total build executions per run |
+| `maxLLMFixes` | **4** repair attempts on a repeating failure |
+| `maxTotalLLMFixes` | **8** total LLM calls across the run |
+| **Stuck-loop detection** | Computes normalized SHA-256 signatures of error tails; if identical compiler errors repeat, Atlas stops early instead of burning remaining budget |
+| **Snapshot restore (`revertBackups`)** | Restores modified files from `.atlas/sessions/<id>/backups/` on exhaustion, stuck loop, or `Ctrl-C` cancellation |
+
+---
+
+## Limitations
+
+- **Compilation vs. Semantic Correctness**: A passing build proves the code compiles/bundles cleanly—not that business logic is right. Always review diffs (`git diff`) or run tests (`--action test-and-deploy`).
+- **Workspace Scope**: `FixCode` targets source errors inside the resolved workspace (`ws.Root`). Infrastructure outages or missing cloud permissions cannot be patched in code.

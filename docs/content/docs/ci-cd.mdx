@@ -1,0 +1,71 @@
+---
+title: CI/CD & Headless Deployments
+description: Run Atlas non-interactively in GitHub Actions and automated pipelines.
+---
+
+# CI/CD & Headless Deployments
+
+Atlas supports full headless execution for GitHub Actions, GitLab CI, and automated release pipelines—no TTY or interactive prompts required.
+
+---
+
+## Headless Flags
+
+| Flag | Purpose |
+|---|---|
+| `--yes`, `-y`, `--non-interactive` | Skip interactive wizards and auto-approve deployment prompts |
+| `--json` | Emit a structured `PipelineSummary` JSON object on stdout and suppress ANSI banners |
+| `--strict-env` | Abort before deployment if `atlas audit` detects missing environment variables |
+| `--auto-rollback-on-unhealthy` | Automatically trigger `provider.Rollback` if post-deploy health checks fail |
+
+> In headless mode, `provider`, `action`, and `model` must come from either CLI flags or `atlas.yaml`.
+
+---
+
+## GitHub Actions Example
+
+```yaml
+name: Deploy with Atlas
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Atlas
+        run: curl -fsSL https://atlas.yashh56.dev/install.sh | sh
+
+      - name: Deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          atlas . \
+            --action test-and-deploy \
+            --provider vercel \
+            --model groq \
+            --strict-env \
+            --yes \
+            --auto-rollback-on-unhealthy
+```
+
+---
+
+## Machine-Readable Output (`--json`)
+
+Pass `--json` to integrate Atlas into scripts or internal developer portals:
+
+```bash
+atlas . --action deploy --provider railway --model groq --yes --json
+```
+
+Atlas suppresses spinners and emits a single `PipelineSummary` JSON payload containing `success`, `session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, and `error`.

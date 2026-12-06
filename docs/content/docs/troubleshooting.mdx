@@ -1,0 +1,55 @@
+---
+title: Troubleshooting
+description: Symptom-based diagnostics and fixes for installation, auth, builds, and health checks.
+---
+
+# Troubleshooting
+
+Use this symptom-based reference alongside `atlas doctor`, `atlas audit`, `atlas testllm`, and `atlas logs`.
+
+---
+
+## 1. Environment & Credential Issues
+
+### `No API key configured` / `unknown LLM provider or model`
+- **Diagnostic**:
+  ```bash
+  atlas doctor
+  atlas testllm . --model groq
+  ```
+- **Resolution**: Set your provider key via environment variable (`GROQ_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`) or store it with `atlas models set <provider>`.
+
+### Keychain error on headless Linux
+- **Cause**: No active DBus / `org.freedesktop.secrets` session.
+- **Resolution**: Pass credentials as environment variables in CI. Locally, Atlas falls back to `secrets.fallback.json` (`0600`).
+
+---
+
+## 2. Build & Repair Failures
+
+### Build fails repeatedly with the same error
+- **Cause**: Atlas detected an identical error signature across patches (`stuck_loop`) or reached `maxLLMFixes` (`4`) / `maxTotalBuildAttempts` (`5`).
+- **Diagnostic**:
+  ```bash
+  atlas logs . --build
+  ```
+- **Resolution**: Inspect the build log tail. Atlas automatically restores modified files from `.atlas/sessions/<id>/backups/` when the loop stops.
+
+### Missing `node_modules` or dependencies
+- **Cause**: Fresh clone without installed packages.
+- **Resolution**: Atlas runs `<pm> install` automatically when `node_modules` is missing, or `go mod tidy` for missing Go modules.
+
+---
+
+## 3. Deployment & Health Check Failures
+
+### Health check returns `404` on a backend API
+- **Cause**: Default health check probes `GET /` expecting `200 OK`, while APIs often expose `/health`, `/healthz`, or `/api/health`.
+- **Resolution**: Configure a custom endpoint in `atlas.yaml` or via flags:
+  ```bash
+  atlas . --provider railway --health-path /api/health --health-status 200 --health-status 204
+  ```
+
+### Django deployment fails `django preconditions failed`
+- **Cause**: Missing `ALLOWED_HOSTS` entry (`RENDER_EXTERNAL_HOSTNAME` / `VERCEL_URL`), `STATIC_ROOT`, `DEBUG` env guard, or missing route in `urls.py`.
+- **Resolution**: Fix the reported setting in `settings.py`, and if your API has no root `/` view, set `health_check.path` to your health route in `atlas.yaml`.

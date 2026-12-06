@@ -70,17 +70,22 @@
             "title": "Introduction"
           },
           "getting-started",
-          "commands"
+          "commands",
+          "atlas-yaml"
         ]
       },
       {
         "group": "Guides",
         "collapsible": true,
         "pages": [
+          "self-healing-builds",
+          "monorepos",
+          "ci-cd",
           "react-guide",
           "nextjs-guide",
           "express-guide",
-          "django-guide"
+          "django-guide",
+          "troubleshooting"
         ]
       },
       {
