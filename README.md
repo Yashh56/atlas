@@ -19,8 +19,8 @@
 
 - **🧠 Auto-Healing Builds:** When a build fails, Atlas diagnoses the error, suggests a patch using an LLM (Anthropic, Mistral, Groq, etc.), and retries autonomously.
 - **🚀 One-Command Deploy:** From local directory to live URL without opening the browser.
-- **🔌 Multi-Provider Support:** First-class deployments for Vercel, Render, and Netlify.
-- **🔎 Framework Detection:** Automatically detects React, Next.js, Express, and Vite projects and runs the correct build tools.
+- **🔌 Multi-Provider Support:** First-class deployments for Vercel, Render, Netlify, and Railway.
+- **🔎 Framework Detection:** Automatically detects React, Next.js, Vite, Astro, SvelteKit, Nuxt, Remix, Express, Django, FastAPI, Flask, Go, and Rust/Cargo projects.
 - **🛡️ Secure Credential Management:** Employs the OS keychain (via `go-keyring`) to store your sensitive LLM and Provider API keys safely.
 - **🤖 Deterministic Pipeline:** Not a wild looping agent. Atlas follows a strictly bounded, predictable state machine for safe deployments.
 
@@ -81,6 +81,9 @@ Atlas will interactively ask you to choose a provider (e.g., Vercel), authentica
 | `atlas providers`                                | Check deploy provider auth status |
 | `atlas models`                                   | Check LLM API key status          |
 | `atlas testllm <path>`                           | Verify LLM key with a live ping   |
+| `atlas audit <path>`                             | Audit `.env` and code env vars    |
+| `atlas doctor`                                   | Run system & credential checks    |
+| `atlas logs <path>`                              | View build or deployment logs     |
 
 *For a full breakdown of the architecture, see our [Documentation](docs/content/docs/architecture.mdx).*
 
@@ -88,15 +91,17 @@ Atlas will interactively ask you to choose a provider (e.g., Vercel), authentica
 
 ## 🌐 Supported Integrations
 
-### Frameworks
+### Frameworks & Runtimes
 
-| Framework | Status |
-| --------- | ------ |
-| NextJS    | ✅     |
-| React     | ✅     |
-| Vite      | ✅     |
-| Express   | ✅     |
-| Django    | ⏳ Planned |
+| Framework / Runtime | Detection & Build | Notes |
+| --- | --- | --- |
+| Next.js, React, Vite | ✅ | Static & SSR (Next.js) |
+| Astro, SvelteKit, Nuxt, Remix | ✅ | Auto-detected via config/deps |
+| Express / Node.js | ✅ | Backend services (Render / Railway) |
+| Django | ✅ | Pre-flight checks + Render PostgreSQL |
+| FastAPI, Flask, Python | ✅ | `requirements.txt`, `uv`, `poetry`, `Pipfile` |
+| Go (`go.mod`) | ✅ | `go build` + `go test` |
+| Rust (`Cargo.toml`) | ✅ | `cargo build --release` |
 
 ### Deployment Providers
 
@@ -105,8 +110,8 @@ Atlas will interactively ask you to choose a provider (e.g., Vercel), authentica
 | Vercel   | ✅     |
 | Render   | ✅     |
 | Netlify  | ✅     |
+| Railway  | ✅     |
 | Fly.io   | ⏳ Planned |
-| Railway  | ⏳ Planned |
 
 ---
 
@@ -116,7 +121,7 @@ Atlas will interactively ask you to choose a provider (e.g., Vercel), authentica
 A: No. Atlas uses exact-match patching. It does not rewrite entire files and will explicitly ask for approval before continuing the deployment after a patch.
 
 **Q: Where are my API keys stored?**  
-A: Atlas stores credentials securely in your operating system's native keychain (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux) and never writes them to plaintext files.
+A: Atlas stores credentials in your operating system's native keychain (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux) and never writes them to `.atlas/` session state or logs. On headless systems without an available keychain/DBus backend, Atlas falls back to `secrets.fallback.json` (plaintext JSON with `0600` owner-only permissions on Unix) and prints a one-time warning.
 
 **Q: Can I use local models?**  
 A: Yes! You can configure Atlas to use local LLMs (like Ollama) for completely free, private auto-healing.

@@ -91,7 +91,7 @@ Thin helpers (`LoadJSON`, `SaveJSON`) for reading and writing session context fi
 No tool writes to a context file it doesn't own.
 
 ### `internal/tools` — Pipeline tools
-Each tool implements the `Tool` interface (`Name() string`, `Execute(ctx, sess) (ToolResult, error)`). Tools are pure functions — they read inputs from session context files and write outputs back. They don't call each other directly.
+Each tool implements the `Tool` interface (`Name() string`, `Execute(ctx, sess) (ToolResult, error)`). Each tool has an explicit input/output contract: it reads inputs from session context files and workspace state, performs its scoped side effects (filesystem reads/writes, subprocess execution, or network/LLM calls), and writes results back to its owned state file without calling other tools directly.
 
 Currently implemented tools:
 - `AnalyzeProject` — framework/package manager detection (supports Next.js, React, Express, Go, Django, FastAPI, Flask, Astro, Svelte, SvelteKit, Vue, Nuxt, Vite; package managers npm, pnpm, yarn, bun, uv, poetry)
@@ -138,7 +138,7 @@ The central loop. Stages:
 
 When invoked with `--json`, the orchestrator suppresses interactive terminal banners, spinners, and ANSI formatting, emitting a structured `PipelineSummary` JSON document on stdout with execution metadata (`session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, `error`).
 
-On build exhaustion, the orchestrator reverts to the original git commit SHA captured in step 7.
+On build exhaustion, stuck-loop detection, or context cancellation (`Ctrl-C`), the orchestrator calls `revertBackups` to restore any files modified by `FixCode` from `.atlas/sessions/<id>/backups/`. Dirty working trees that were optionally stashed before the run are restored via `git stash pop` after deployment completes. Live cloud rollbacks (`provider.Rollback`) are separate and only target `LastHealthyDeployment` when post-deploy health checks fail.
 
 ---
 

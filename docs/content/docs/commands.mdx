@@ -384,10 +384,29 @@ atlas audit [path] [flags]
 
 | Flag | Description |
 |------|-------------|
-| `--provider <name>` | Target deployment provider (remote key sync planned for v0.3.0) |
+| `--provider <name>` | Target deployment provider (remote provider env sync is not yet implemented) |
 | `--strict` | Exit with code 1 if any missing environment variables are discovered |
 | `--dir <path>` | Target a specific subdirectory within a monorepo |
 | `--workspace <name>` | Target a specific package by name in a monorepo |
+
+---
+
+## `atlas logs`
+
+Inspect local build logs or stream remote runtime logs from your latest (or a specific) session.
+
+```bash
+atlas logs [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--build` | Show local build logs instead of remote runtime logs |
+| `--follow` | Stream logs continuously |
+| `--provider <name>` | Override the deployment provider recorded in session state |
+| `--session <id>` | Inspect a specific session ID (defaults to latest) |
 | `--json` | Output machine-readable JSON containing the `SecretAuditReport` |
 
 <Callout type="info">
