@@ -70,17 +70,31 @@
             "title": "Introduction"
           },
           "getting-started",
-          "commands"
+          "commands",
+          "atlas-yaml"
+        ]
+      },
+      {
+        "group": "Internals",
+        "collapsible": true,
+        "pages": [
+          "architecture",
+          "credentials-auth",
+          "state-management"
         ]
       },
       {
         "group": "Guides",
         "collapsible": true,
         "pages": [
+          "self-healing-builds",
+          "monorepos",
+          "ci-cd",
           "react-guide",
           "nextjs-guide",
           "express-guide",
-          "django-guide"
+          "django-guide",
+          "troubleshooting"
         ]
       },
       {
@@ -103,15 +117,6 @@
             "page": "providers/vercel",
             "title": "Vercel"
           }
-        ]
-      },
-      {
-        "group": "Internals",
-        "collapsible": true,
-        "pages": [
-          "architecture",
-          "credentials-auth",
-          "state-management"
         ]
       }
     ]

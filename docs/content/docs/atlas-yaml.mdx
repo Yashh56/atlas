@@ -1,0 +1,70 @@
+---
+title: Project Configuration (atlas.yaml)
+description: Schema reference, validation rules, and precedence for atlas.yaml.
+---
+
+# Project Configuration (`atlas.yaml`)
+
+Commit an `atlas.yaml` (or `atlas.yml`) file in your target project root (`ws.Root`) to store non-secret pipeline defaults for your team and CI workflows.
+
+> Never store API keys, tokens, or secrets in `atlas.yaml`. Use environment variables or `atlas models set` / `credentials.Store`.
+
+---
+
+## Precedence Order
+
+1. **Explicit CLI flags** (highest priority — e.g. `--provider`, `--health-path`)
+2. **`atlas.yaml` / `atlas.yml`** in the resolved workspace root
+3. **Auto-detection & built-in defaults** (`.atlas/config.json`, framework detection, `GET /` returning `200`)
+
+> **Model selection exception:** During `ResolveModel`, `default_model` in `.atlas/config.json` overrides an explicit `--model` flag. Clear or update `default_model` (`atlas models default <model>`) if you need to switch models.
+
+---
+
+## Complete Example
+
+```yaml
+provider: railway
+action: test-and-deploy
+model: groq
+allow_dirty: false
+strict_env: true
+auto_rollback: false
+
+build:
+  command: pnpm run build:prod
+  output_dir: dist/web
+
+test:
+  command: pnpm run test:ci
+
+health_check:
+  path: /api/health
+  status: [200, 204]
+  timeout: 15s
+```
+
+---
+
+## Schema Reference
+
+| Field | Type | Allowed / Validation | Equivalent CLI Flag |
+|---|---|---|---|
+| `provider` | `string` | `vercel`, `netlify`, `render`, `railway` | `--provider` |
+| `action` | `string` | `build`, `test`, `deploy`, `test-and-deploy` | `--action` |
+| `model` | `string` | Any supported provider or model alias | `--model` |
+| `allow_dirty` | `bool` | `true` / `false` | `--allow-dirty` |
+| `strict_env` | `bool` | `true` / `false` | `--strict-env` |
+| `auto_rollback` | `bool` | `true` / `false` | `--auto-rollback-on-unhealthy` |
+| `build.command` | `string` | Shell override (`cmd /C` on Windows, `sh -c` on Unix) | — |
+| `build.output_dir` | `string` | Output directory relative to workspace root | `--output-dir` |
+| `test.command` | `string` | Shell override for test execution | — |
+| `health_check.path` | `string` | HTTP path appended to deployment URL (default `/`) | `--health-path` |
+| `health_check.status` | `[]int` | Valid HTTP codes `100..599` (default `[200]`) | `--health-status` |
+| `health_check.timeout` | `duration` | Go duration string `> 0` (e.g. `15s`, `1m`) | `--health-timeout` |
+
+---
+
+## Python Virtual Environments & Overrides
+
+When `build.command` or `test.command` is set on a Python project, Atlas automatically prepends the detected virtual environment's executable directory (`.venv`, `venv`, or `env`) to `PATH` so unqualified commands like `python manage.py test` or `pytest` use the project environment.

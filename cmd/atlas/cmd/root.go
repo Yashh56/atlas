@@ -67,8 +67,8 @@ func formatSupportedProviders() string {
 
 var rootCmd = &cobra.Command{
 	Use:          "atlas [path]",
-	Short:        "Atlas — autonomous deployment agent",
-	Long:         "Atlas is a CLI tool that autonomously deploys your projects.",
+	Short:        "Atlas — self-healing deployment pipeline",
+	Long:         "Atlas is a CLI tool for self-healing builds and deployments.",
 	Args:         cobra.MaximumNArgs(1),
 	SilenceUsage: true,
 	RunE:         runPipeline,

@@ -1,0 +1,44 @@
+---
+title: Monorepo Deployments
+description: Deploy individual apps or packages inside Turborepo, pnpm, Nx, Lerna, and npm/yarn/bun monorepos.
+---
+
+# Monorepo Deployments
+
+Atlas natively discovers monorepo workspaces and isolates builds, audits, and deployments to a single target package while preserving root-level lockfile and `.env` context.
+
+---
+
+## Supported Workspace Markers
+
+Atlas walks upward from your target path to detect:
+- **pnpm workspaces**: `pnpm-workspace.yaml` (including negative exclusion globs such as `!packages/private`)
+- **Turborepo**: `turbo.json`
+- **Nx**: `nx.json`
+- **Lerna**: `lerna.json`
+- **npm / yarn / bun**: `workspaces` in root `package.json`
+
+---
+
+## Targeting a Package
+
+### By Package Name (`--workspace`)
+```bash
+atlas . --workspace web --provider vercel
+atlas . --workspace @acme/api --provider railway
+```
+
+### By Subdirectory (`--dir`)
+```bash
+atlas . --dir apps/web --provider vercel
+```
+
+If you run `atlas .` at a monorepo root that also contains a recognized app marker (`hasRootAppFramework`), Atlas uses the root app without prompting or rejecting an omitted target—pass `--dir` or `--workspace` explicitly when you intend to deploy a child package. If the root has no app marker and multiple packages are found, `atlas .` prompts interactively to pick a package, while headless CI mode (`--yes` or `--json`) fails fast with the discovered package list.
+
+---
+
+## Lockfiles, `.env`, and `atlas.yaml`
+
+- **Lockfile Inheritance**: If a child package does not have its own lockfile, Atlas inherits `pnpm-lock.yaml`, `bun.lockb`, `yarn.lock`, or `package-lock.json` from the monorepo root.
+- **Environment Files**: Atlas loads `.env.production.local`, `.env.local`, `.env.production`, and `.env` from the target package first, then from the monorepo root.
+- **Per-Package Config**: Place `atlas.yaml` inside the target package directory (e.g. `apps/api/atlas.yaml`) so each service defines its own `provider`, `build.command`, and `health_check.path`.

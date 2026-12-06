@@ -91,3 +91,22 @@ export VERCEL_TOKEN=...
 
 atlas . --action deploy --provider vercel --model anthropic --auto-rollback-on-unhealthy
 ```
+
+## Framework & Provider Capability Matrix
+
+Status legend: **Supported** (implemented and verified in Atlas), **Experimental** (supported with configuration/preconditions), **Planned** (on the roadmap, not yet implemented), **Unsupported** (target platform restriction).
+
+| Framework / Runtime | Vercel | Netlify | Render | Railway |
+| :--- | :--- | :--- | :--- | :--- |
+| **Next.js** | Supported | Supported (static export `out/`) | Supported | Supported |
+| **React / Vue** | Supported | Supported | Supported (static site) | Supported |
+| **Vite / Astro / SvelteKit / Nuxt** | Supported | Supported | Supported (web service, requires `start` script) | Supported |
+| **Express / Node.js** | Experimental (serverless config) | Unsupported | Supported | Supported |
+| **Django** | Unsupported | Unsupported | Supported | Supported (+ Postgres) |
+| **FastAPI / Flask** | Unsupported | Unsupported | Unsupported | Supported |
+| **Go** | Unsupported | Unsupported | Supported | Supported |
+| **Rust / Cargo** | Planned | Unsupported | Planned | Planned |
+
+## Roadmap (Planned Integrations)
+
+- **External Coding-Agent CLIs (`claude`, `codex`)**: Planned on the roadmap as optional external fix engines; currently, all automated build fixes run through Atlas's built-in `FixCode` tool using your configured LLM API provider (`anthropic`, `openai`, `gemini`, `groq`, `mistral`, `grok`, or `local`).

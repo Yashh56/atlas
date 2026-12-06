@@ -29,8 +29,10 @@ Atlas expects standard Next.js scripts to be present in your `package.json`:
 
 ## 3. Environment Variables
 
-Next.js separates environment variables into server-side (private) and client-side (public, prefixed with `NEXT_PUBLIC_`). 
-When deploying via Atlas interactively, you will be prompted to supply necessary environment variables if Atlas detects `.env.local` or `.env.example` files in your repository. Atlas injects these securely into the provider's configuration.
+Next.js separates environment variables into server-side (private) and client-side (public, prefixed with `NEXT_PUBLIC_`).
+Atlas loads local `.env.production.local`, `.env.local`, `.env.production`, and `.env` files into the local build environment, and you can run `atlas audit` (or pass `--strict-env`) to verify that keys declared in `.env.example` or referenced in source code are present before deploying.
+
+> Production runtime environment variables must still be configured in your provider dashboard (Vercel, Netlify, or Render); automatic cross-provider remote env synchronization is not yet implemented.
 
 ## 4. Static Exports
 
