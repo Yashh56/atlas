@@ -32,6 +32,67 @@ The `latest` file stores the most recent session ID, and `session.json` acts as 
 
 > **Security boundary:** Atlas never writes API tokens, passwords, or `.env` secret values into any `.atlas/sessions/**` JSON file. Credentials live in your OS keychain (`credentials.Store`) or environment variables.
 
+## Session Data Model
+
+```mermaid
+erDiagram
+    SESSION ||--|| PROJECT_STATE : "project.json"
+    SESSION ||--o| BUILD_STATE : "build.json"
+    SESSION ||--o| TEST_STATE : "test.json"
+    SESSION ||--|| PLANNER_STATE : "planner.json"
+    SESSION ||--o| DEPLOYMENT_STATE : "deployment.json"
+    PROJECT_STATE ||--|| GIT_INFO : "git"
+    DEPLOYMENT_STATE ||--o| LAST_HEALTHY_DEPLOYMENT : "last_healthy_deployment"
+
+    SESSION {
+        string id PK
+        string status
+        string workspace_path
+        datetime created_at
+        datetime updated_at
+    }
+    PROJECT_STATE {
+        string framework
+        string language
+        string package_manager
+        bool docker
+    }
+    GIT_INFO {
+        string branch
+        string commit_sha
+        bool is_clean
+        string remote
+    }
+    BUILD_STATE {
+        string command
+        int exit_code
+        int64 duration_ms
+        string log_path
+    }
+    TEST_STATE {
+        string command
+        int exit_code
+        int64 duration_ms
+        string log_path
+    }
+    PLANNER_STATE {
+        string goal
+        string current_step
+        int total_tokens
+    }
+    DEPLOYMENT_STATE {
+        string provider
+        string environment
+        string deployment_url
+        bool rollback_available
+    }
+    LAST_HEALTHY_DEPLOYMENT {
+        string ProviderRef
+        string URL
+        datetime DeployedAt
+    }
+```
+
 ## The Tool Ownership Rule
 
 To guarantee deterministic behavior and prevent race conditions, Atlas enforces a strict ownership model over session context files.

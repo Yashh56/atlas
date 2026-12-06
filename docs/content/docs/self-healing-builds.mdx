@@ -28,6 +28,22 @@ Atlas is a deterministic deployment pipeline with **one bounded AI step**: `FixC
    ```
 6. **Exact-Match Patching & Backup**: `PatchFile` snapshots the original file into `.atlas/sessions/<id>/backups/` and replaces `old_str` with `new_str` only if `old_str` matches uniquely. Full-file rewrites are never used.
 
+```mermaid
+flowchart TD
+    A["RunBuildCommand (max 5 attempts)"] --> B{"exit_code == 0?"}
+    B -->|Yes| C["Proceed to Deploy"]
+    B -->|No| D["Check deterministic fix (go mod tidy / pm install)"]
+    D --> E{"Fixed deterministically?"}
+    E -->|Yes| A
+    E -->|No| F["Hash error tail (SHA-256)"]
+    F --> G{"Stuck loop or ceiling hit?"}
+    G -->|Yes| H["revertBackups from .atlas/sessions/id/backups/"]
+    H --> I["Fail fast with build.log"]
+    G -->|No| J["FixCode (40-line tail + 12KB context)"]
+    J --> K["PatchFile (exact-match old_str -> new_str)"]
+    K --> A
+```
+
 ---
 
 ## Loop Ceilings & Stuck-Loop Detection
