@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"errors"
+	"os"
 	"time"
 
 	"github.com/Yashh56/atlas/internal/deploy"
@@ -35,6 +37,7 @@ type DeploymentState struct {
 }
 
 const deploymentFile = "deployment.json"
+const lastHealthyFile = "last_healthy.json"
 
 // NewDeployment returns a DeploymentState with sane defaults for the given
 // provider. The provider is the only value written this week.
@@ -66,4 +69,30 @@ func LoadDeployment(dir string) (*DeploymentState, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// SaveLastHealthy persists the last healthy deployment for provider in atlasDir/last_healthy.json.
+func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
+	m := make(map[string]*deploy.Deployment)
+	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if m == nil {
+		m = make(map[string]*deploy.Deployment)
+	}
+	m[provider] = d
+	return state.SaveJSON(atlasDir, lastHealthyFile, m)
+}
+
+// LoadLastHealthy loads the last healthy deployment for provider from atlasDir/last_healthy.json.
+// If the file does not exist, it returns (nil, nil).
+func LoadLastHealthy(atlasDir, provider string) (*deploy.Deployment, error) {
+	var m map[string]*deploy.Deployment
+	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return m[provider], nil
 }

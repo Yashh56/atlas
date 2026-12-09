@@ -1,8 +1,11 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,5 +186,114 @@ func TestExecuteBuildLoop_CancelledBuildReturnsContextCanceled(t *testing.T) {
 	}
 	if retry, ok := planner.Retries["fix_and_rebuild"]; ok && retry.Count > 0 {
 		t.Errorf("expected no retry recorded on cancelled context, got count %d", retry.Count)
+	}
+}
+
+func TestExecuteAnalyzeAndValidate_RenderGitValidateFailureHalts(t *testing.T) {
+	tempDir := t.TempDir()
+	sessDir := t.TempDir()
+
+	// Create a minimal package.json and a git repo with NO remote.
+	// Render requires a git repository with a remote, so GitValidate returns Success: false.
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg"}`), 0644)
+
+	ws := &workspace.Workspace{Root: tempDir, GitRoot: tempDir, Exists: true}
+	sess := session.New(tempDir)
+	planner := NewPlanner("deploy")
+
+	_, _, _, _, err := executeAnalyzeAndValidate(context.Background(), ws, sess, sessDir, planner, "render", RunOptions{JSONMode: true})
+	if err == nil {
+		t.Fatal("expected error when GitValidate fails for render, got nil")
+	}
+	if !strings.Contains(err.Error(), "git validation failed") {
+		t.Errorf("expected 'git validation failed' error, got: %v", err)
+	}
+	found := false
+	for _, f := range planner.Failed {
+		if f == "git_validate" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected 'git_validate' in planner.Failed, got: %v", planner.Failed)
+	}
+}
+
+func TestExecuteSetup_ModelOverridePrecedenceOverDefaultModel(t *testing.T) {
+	tempDir := t.TempDir()
+	atlasDir := filepath.Join(tempDir, ".atlas")
+	_ = os.MkdirAll(atlasDir, 0755)
+	_ = os.WriteFile(filepath.Join(atlasDir, "config.json"), []byte(`{
+		"llm_provider": "anthropic",
+		"default_model": "claude-sonnet-5"
+	}`), 0644)
+
+	t.Setenv("OPENAI_API_KEY", "test-openai-key")
+
+	cfg, _, _, _, llmModel, _, _, err := executeSetup(context.Background(), tempDir, "", RunOptions{
+		Action:        ActionBuild,
+		JSONMode:      true,
+		ModelOverride: "gpt-5.6-sol",
+	})
+	if err != nil {
+		t.Fatalf("executeSetup failed: %v", err)
+	}
+	if cfg.DefaultModel != "" {
+		t.Errorf("expected cfg.DefaultModel to be cleared on ModelOverride, got %q", cfg.DefaultModel)
+	}
+	if llmModel.ModelID() != "gpt-5.6-sol" {
+		t.Errorf("expected resolved model gpt-5.6-sol, got %q", llmModel.ModelID())
+	}
+}
+
+func TestRun_JSONMode_StdoutPurity(t *testing.T) {
+	tempDir := t.TempDir()
+	atlasDir := filepath.Join(tempDir, ".atlas")
+	_ = os.MkdirAll(atlasDir, 0755)
+	_ = os.WriteFile(filepath.Join(atlasDir, "config.json"), []byte(`{
+		"llm_provider": "openai",
+		"default_model": "gpt-5.6-sol"
+	}`), 0644)
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg", "scripts": {"build": "echo ok"}}`), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "node_modules"), 0755)
+
+	t.Setenv("OPENAI_API_KEY", "test-openai-key")
+
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+
+	runErr := Run(context.Background(), tempDir, "", RunOptions{
+		Action:       ActionBuild,
+		JSONMode:     true,
+		BuildCommand: "cmd /c echo ok",
+	})
+
+	_ = w.Close()
+	os.Stdout = origStdout
+
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+
+	if runErr != nil {
+		t.Fatalf("Run failed: %v (stdout: %s)", runErr, buf.String())
+	}
+
+	out := strings.TrimSpace(buf.String())
+	if strings.Contains(out, "Build succeeded") || strings.Contains(out, "Config") {
+		t.Fatalf("expected pure JSON stdout without human text, got:\n%s", out)
+	}
+
+	var summary PipelineSummary
+	if err := json.Unmarshal([]byte(out), &summary); err != nil {
+		t.Fatalf("expected valid JSON stdout, got unmarshal error %v; raw output:\n%s", err, out)
+	}
+	if !summary.Success {
+		t.Errorf("expected summary.Success=true, got false (error: %s)", summary.Error)
 	}
 }

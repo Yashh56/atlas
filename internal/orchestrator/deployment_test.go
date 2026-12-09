@@ -1,0 +1,70 @@
+package orchestrator
+
+import (
+	"testing"
+	"time"
+
+	"github.com/Yashh56/atlas/internal/deploy"
+)
+
+func TestLoadLastHealthy_MissingFile(t *testing.T) {
+	atlasDir := t.TempDir()
+
+	got, err := LoadLastHealthy(atlasDir, "railway")
+	if err != nil {
+		t.Fatalf("expected nil error on missing file, got: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil deployment on missing file, got: %+v", got)
+	}
+}
+
+func TestSaveAndLoadLastHealthy_RoundTrip(t *testing.T) {
+	atlasDir := t.TempDir()
+
+	railwayDep := &deploy.Deployment{
+		URL:           "https://app.up.railway.app",
+		Provider:      "railway",
+		ProviderRef:   "abc1234",
+		DeployedAt:    time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
+		WorkspaceRoot: "/tmp/ws",
+	}
+	renderDep := &deploy.Deployment{
+		URL:           "https://app.onrender.com",
+		Provider:      "render",
+		ProviderRef:   "dep_123",
+		DeployedAt:    time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC),
+		WorkspaceRoot: "/tmp/ws",
+	}
+
+	if err := SaveLastHealthy(atlasDir, "railway", railwayDep); err != nil {
+		t.Fatalf("SaveLastHealthy(railway): %v", err)
+	}
+	if err := SaveLastHealthy(atlasDir, "render", renderDep); err != nil {
+		t.Fatalf("SaveLastHealthy(render): %v", err)
+	}
+
+	gotRailway, err := LoadLastHealthy(atlasDir, "railway")
+	if err != nil {
+		t.Fatalf("LoadLastHealthy(railway): %v", err)
+	}
+	if gotRailway == nil || gotRailway.URL != railwayDep.URL || gotRailway.ProviderRef != "abc1234" {
+		t.Fatalf("unexpected railway deployment: %+v", gotRailway)
+	}
+
+	gotRender, err := LoadLastHealthy(atlasDir, "render")
+	if err != nil {
+		t.Fatalf("LoadLastHealthy(render): %v", err)
+	}
+	if gotRender == nil || gotRender.URL != renderDep.URL || gotRender.ProviderRef != "dep_123" {
+		t.Fatalf("unexpected render deployment: %+v", gotRender)
+	}
+
+	gotMissingProvider, err := LoadLastHealthy(atlasDir, "vercel")
+	if err != nil {
+		t.Fatalf("LoadLastHealthy(vercel): %v", err)
+	}
+	if gotMissingProvider != nil {
+		t.Fatalf("expected nil for unrecorded provider, got: %+v", gotMissingProvider)
+	}
+}

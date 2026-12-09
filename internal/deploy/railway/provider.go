@@ -157,6 +157,18 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		return nil, err
 	}
 
+	providerRef := deployURL
+	var gitProj struct {
+		Git struct {
+			CommitSHA *string `json:"commit_sha"`
+		} `json:"git"`
+	}
+	if err := state.LoadJSON(in.SessionDir, "project.json", &gitProj); err == nil {
+		if gitProj.Git.CommitSHA != nil && *gitProj.Git.CommitSHA != "" {
+			providerRef = *gitProj.Git.CommitSHA
+		}
+	}
+
 	// Save state
 	_ = state.SaveJSON(in.SessionDir, "project.json", &proj)
 	_ = state.SaveJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
@@ -164,7 +176,7 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	return &deploy.Deployment{
 		URL:           deployURL,
 		Provider:      "railway",
-		ProviderRef:   deployURL,
+		ProviderRef:   providerRef,
 		DeployedAt:    time.Now().UTC(),
 		WorkspaceRoot: in.WorkspaceRoot,
 	}, nil
@@ -309,9 +321,12 @@ func (p *RailwayProvider) HealthCheck(ctx context.Context, d *deploy.Deployment)
 }
 
 func (p *RailwayProvider) Rollback(ctx context.Context, to *deploy.Deployment, in deploy.DeployInput) error {
-	out, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", "redeploy", "-y")
+	if to == nil || to.ProviderRef == "" || strings.HasPrefix(to.ProviderRef, "http") {
+		return fmt.Errorf("railway rollback requires a recorded commit SHA (--commit <SHA>)")
+	}
+	out, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", "redeploy", "-y", "--commit", to.ProviderRef)
 	if err != nil {
-		out2, err2 := p.runner().Run(ctx, in.WorkspaceRoot, "railway", "redeploy")
+		out2, err2 := p.runner().Run(ctx, in.WorkspaceRoot, "railway", "redeploy", "--commit", to.ProviderRef)
 		if err2 != nil {
 			return fmt.Errorf("railway rollback failed: %w (output: %s / %s)", err, out, out2)
 		}
