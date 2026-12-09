@@ -63,6 +63,6 @@ When you run a deployment, Atlas performs the following steps:
 | :--- | :--- | :--- |
 | **Static & Frontend Apps** | Supported | Auto-creates `static_site` service on Render |
 | **Backend Services (Node, Go, Python/Django)** | Supported | Auto-creates `web_service` and builds from repo |
-| **Clean Git / Remote Push Required** | Recommended (partial enforcement) | `GitValidate` checks clean tree and pushed `HEAD`, though an unpushed `HEAD` currently returns `Success: false` without halting the orchestrator and may bypass the dirty-tree check |
+| **Clean Git / Remote Push Required** | Yes | `GitValidate` enforces a clean tree and pushed `HEAD`; failures halt the orchestrator before deployment |
 | **Synthetic Health Checks** | Supported | Polls live URL after Render deploy reaches live status |
-| **Automated Rollback** | Unsupported (cross-run) | Each run starts a fresh `DeploymentState` (`LastHealthyDeployment` is `nil`), so cross-run automatic rollback does not trigger yet |
+| **Automated Rollback** | Supported | Re-triggers Render deploy pinned to `LastHealthyDeployment` commit SHA persisted in `.atlas/last_healthy.json` |

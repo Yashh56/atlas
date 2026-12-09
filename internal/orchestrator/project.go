@@ -23,6 +23,7 @@ type ProjectState struct {
 	Git              GitInfo `json:"git"`
 	RenderServiceID  *string `json:"render_service_id,omitempty"`
 	RenderDatabaseID *string `json:"render_database_id,omitempty"`
+	NetlifySiteID    *string `json:"netlify_site_id,omitempty"`
 	DjangoModule     *string `json:"django_module,omitempty"`
 	RequiresDatabase *bool   `json:"requires_database,omitempty"`
 }

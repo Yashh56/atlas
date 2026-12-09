@@ -73,4 +73,4 @@ This is powered directly by the Netlify REST API `restore` endpoint. Atlas secur
 | **Backend Services / Go / Python** | Unsupported | Netlify serves static publish directories only |
 | **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Uploads local publish directory via Netlify CLI; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
 | **Synthetic Health Checks** | Supported | HTTP status check after deploy |
-| **Automated Rollback** | Unsupported (cross-run) | Each run starts a fresh `DeploymentState` (`LastHealthyDeployment` is `nil`), so cross-run automatic rollback does not trigger yet |
+| **Automated Rollback** | Supported | Restores `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` via the Netlify REST API `restore` endpoint |

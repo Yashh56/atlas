@@ -282,6 +282,7 @@ func executeSetup(ctx context.Context, workspacePath, providerName string, opts 
 
 	if opts.ModelOverride != "" {
 		cfg.LLMProvider = opts.ModelOverride
+		cfg.DefaultModel = ""
 	}
 	llmModel, err = llm.ResolveModel(cfg, store)
 	if err != nil {
@@ -398,6 +399,13 @@ func executeAnalyzeAndValidate(
 
 		// Fail closed on unsupported Python frameworks before proceeding
 		if proj, err := LoadProject(sessDir); err == nil && proj != nil {
+			if providerName == "netlify" && (proj.NetlifySiteID == nil || *proj.NetlifySiteID == "") {
+				if rootProj, rErr := LoadProject(filepath.Join(ws.Root, ".atlas")); rErr == nil && rootProj != nil && rootProj.NetlifySiteID != nil && *rootProj.NetlifySiteID != "" {
+					siteID := *rootProj.NetlifySiteID
+					proj.NetlifySiteID = &siteID
+					_ = SaveProject(sessDir, proj)
+				}
+			}
 			framework := ""
 			if proj.Framework != nil {
 				framework = *proj.Framework
@@ -429,6 +437,11 @@ func executeAnalyzeAndValidate(
 	if err != nil {
 		return nil, "", "", false, fmt.Errorf("orchestrator: git_validate: %w", err)
 	}
+	if !gitResult.Success {
+		planner.Failed = append(planner.Failed, "git_validate")
+		_ = SavePlanner(sessDir, planner)
+		return nil, "", "", false, fmt.Errorf("git validation failed: %s", gitResult.Error)
+	}
 
 	if gitResult.Success && gitResult.Output != "no_git_repo" {
 		if !opts.JSONMode {
@@ -454,7 +467,7 @@ func executeAnalyzeAndValidate(
 
 		if gitResult.Output == "is_clean:false" && !opts.AllowDirty {
 			if opts.Action.IsDeploy() {
-				if !opts.IsInteractive {
+				if !opts.IsInteractive || opts.JSONMode {
 					_ = SavePlanner(sessDir, planner)
 					return nil, "", "", false, fmt.Errorf("Working tree has uncommitted changes. Commit or stash them, or re-run with --allow-dirty")
 				}
@@ -501,7 +514,10 @@ func executeAnalyzeAndValidate(
 							Args:    []string{"stash", "push", "-u", "-m", "atlas pre-deploy stash"},
 							Dir:     ws.Root,
 						}
-						stashCmd.Execute(ctx, sess)
+						stashRes, stashErr := stashCmd.Execute(ctx, sess)
+						if stashErr == nil && stashRes.Success {
+							_, _ = gitVal.Execute(ctx, sess)
+						}
 
 						// Load project state so we return the framework/package manager
 						var commitSHA *string
@@ -526,7 +542,9 @@ func executeAnalyzeAndValidate(
 			}
 		}
 	} else if gitResult.Success && gitResult.Output == "no_git_repo" {
-		fmt.Printf("%s Git: workspace is not inside a git repository — skipping git validation\n\n", styleWarn)
+		if !opts.JSONMode {
+			fmt.Printf("%s Git: workspace is not inside a git repository — skipping git validation\n\n", styleWarn)
+		}
 	}
 
 	var commitSHA *string
@@ -613,8 +631,10 @@ func executeBuildLoop(
 		if res, err := chk.Execute(ctx, sess); err != nil {
 			return err
 		} else if !res.Success {
-			fmt.Printf("\n%s\n", res.Error)
-			return fmt.Errorf("django preconditions failed")
+			if !opts.JSONMode {
+				fmt.Printf("\n%s\n", res.Error)
+			}
+			return fmt.Errorf("django preconditions failed: %s", res.Error)
 		}
 	}
 
@@ -683,7 +703,9 @@ func executeBuildLoop(
 	for {
 		totalBuildAttempts++
 		if totalBuildAttempts > maxTotalBuildAttempts {
-			fmt.Printf("%s Exhausted total build limit (%d attempts). Escalating and reverting changes...\n", styleArrow, maxTotalBuildAttempts)
+			if !opts.JSONMode {
+				fmt.Printf("%s Exhausted total build limit (%d attempts). Escalating and reverting changes...\n", styleArrow, maxTotalBuildAttempts)
+			}
 			revertBackups(ws.Root, sessDir)
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
@@ -748,55 +770,59 @@ func executeBuildLoop(
 
 			retry := planner.Retries["fix_and_rebuild"]
 			if retry.Count > 0 {
-				fmt.Printf("%s Build succeeded after %d fix attempt(s) (%.1fs)\n\n", cliutil.IconSuccess, retry.Count, durationSec)
+				if !opts.JSONMode {
+					fmt.Printf("%s Build succeeded after %d fix attempt(s) (%.1fs)\n\n", cliutil.IconSuccess, retry.Count, durationSec)
 
-				// Show colorized diff of what was fixed
-				diffCmd := tools.RunCommand{
-					Command: "git",
-					Args:    []string{"diff", "--color=always"},
-					Dir:     ws.Root,
-				}
-				if diffRes, err := diffCmd.Execute(ctx, sess); err == nil && diffRes.Output != "" {
-					fmt.Println(diffRes.Output)
-				}
-
-				if CheckCommitApproval(os.Stdin, os.Stdout) {
-					// Commit the changes
-					fmt.Printf("%s Committing fixes...\n", styleArrow)
-					commitCmd := tools.RunCommand{
+					// Show colorized diff of what was fixed
+					diffCmd := tools.RunCommand{
 						Command: "git",
-						Args:    []string{"commit", "-am", "chore: auto-fix build errors"},
+						Args:    []string{"diff", "--color=always"},
 						Dir:     ws.Root,
 					}
-					commitCmd.Execute(ctx, sess)
-
-					// Push the changes
-					fmt.Printf("%s Pushing fixes to remote...\n", styleArrow)
-					pushCmd := tools.RunCommand{
-						Command: "git",
-						Args:    []string{"push"},
-						Dir:     ws.Root,
+					if diffRes, err := diffCmd.Execute(ctx, sess); err == nil && diffRes.Output != "" {
+						fmt.Println(diffRes.Output)
 					}
-					pushCmd.Execute(ctx, sess)
-					fmt.Printf("%s Fixes committed and pushed successfully!\n\n", styleCheck)
+				}
 
-					// Re-run git validation to update project.json with the NEW commit SHA
-					// so that the deploy provider deploys the fixed code instead of the old broken commit.
-					gitVal := tools.GitValidate{
-						WorkspaceRoot: ws.Root,
-						GitRoot:       ws.GitRoot,
-						SessionDir:    sessDir,
-						Provider:      providerName,
-					}
-					gitVal.Execute(ctx, sess)
-				} else {
-					if providerName == "render" {
-						fmt.Printf("%s Warning: You chose not to push the fixes. Remote providers like Render will deploy the old broken commit.\n\n", styleWarn)
+				if opts.IsInteractive && !opts.JSONMode {
+					if CheckCommitApproval(os.Stdin, os.Stdout) {
+						// Commit the changes
+						fmt.Printf("%s Committing fixes...\n", styleArrow)
+						commitCmd := tools.RunCommand{
+							Command: "git",
+							Args:    []string{"commit", "-am", "chore: auto-fix build errors"},
+							Dir:     ws.Root,
+						}
+						commitCmd.Execute(ctx, sess)
+
+						// Push the changes
+						fmt.Printf("%s Pushing fixes to remote...\n", styleArrow)
+						pushCmd := tools.RunCommand{
+							Command: "git",
+							Args:    []string{"push"},
+							Dir:     ws.Root,
+						}
+						pushCmd.Execute(ctx, sess)
+						fmt.Printf("%s Fixes committed and pushed successfully!\n\n", styleCheck)
+
+						// Re-run git validation to update project.json with the NEW commit SHA
+						// so that the deploy provider deploys the fixed code instead of the old broken commit.
+						gitVal := tools.GitValidate{
+							WorkspaceRoot: ws.Root,
+							GitRoot:       ws.GitRoot,
+							SessionDir:    sessDir,
+							Provider:      providerName,
+						}
+						gitVal.Execute(ctx, sess)
 					} else {
-						fmt.Printf("%s Warning: You chose not to commit the fixes. They will remain in your working directory.\n\n", styleWarn)
+						if providerName == "render" {
+							fmt.Printf("%s Warning: You chose not to push the fixes. Remote providers like Render will deploy the old broken commit.\n\n", styleWarn)
+						} else {
+							fmt.Printf("%s Warning: You chose not to commit the fixes. They will remain in your working directory.\n\n", styleWarn)
+						}
 					}
 				}
-			} else {
+			} else if !opts.JSONMode {
 				fmt.Printf("%s Build succeeded (%.1fs) → %s\n\n", styleCheck, durationSec, buildResult.Output)
 			}
 			break
@@ -816,11 +842,15 @@ func executeBuildLoop(
 
 		// Deterministic Auto-Fix: If it's just missing dependencies, bypass the LLM and fix natively
 		if framework == "go" && (strings.Contains(errorMsg, "missing go.sum entry") || strings.Contains(errorMsg, "no required module provides package")) {
-			fmt.Printf("%s Missing dependencies detected. Running 'go mod tidy'...\n", styleArrow)
+			if !opts.JSONMode {
+				fmt.Printf("%s Missing dependencies detected. Running 'go mod tidy'...\n", styleArrow)
+			}
 			tidyCmd := tools.RunCommand{Command: "go", Args: []string{"mod", "tidy"}, Dir: ws.Root}
 			tidyRes, _ := tidyCmd.Execute(ctx, sess)
 			if tidyRes.Success {
-				fmt.Printf("%s Dependencies resolved. Rebuilding...\n", styleArrow)
+				if !opts.JSONMode {
+					fmt.Printf("%s Dependencies resolved. Rebuilding...\n", styleArrow)
+				}
 				continue
 			}
 		}
@@ -831,11 +861,15 @@ func executeBuildLoop(
 			strings.Contains(errorMsg, "command not found") ||
 			strings.Contains(errorMsg, "ELIFECYCLE") ||
 			strings.Contains(errorMsg, "vite: not found")) {
-			fmt.Printf("%s Missing dependencies or CLI binary detected. Running '%s install'...\n", styleArrow, packageManager)
+			if !opts.JSONMode {
+				fmt.Printf("%s Missing dependencies or CLI binary detected. Running '%s install'...\n", styleArrow, packageManager)
+			}
 			installCmd := tools.RunCommand{Command: packageManager, Args: []string{"install"}, Dir: ws.Root}
 			installRes, _ := installCmd.Execute(ctx, sess)
 			if installRes.Success {
-				fmt.Printf("%s Dependencies resolved. Rebuilding...\n", styleArrow)
+				if !opts.JSONMode {
+					fmt.Printf("%s Dependencies resolved. Rebuilding...\n", styleArrow)
+				}
 				continue
 			}
 		}
@@ -844,7 +878,9 @@ func executeBuildLoop(
 
 		if patchApplied && currentSig != "" && currentSig == prevBuildErrorSig {
 			stuckCount++
-			fmt.Printf("%s Build error unchanged after patch (stuck loop detected). Reverting and escalating...\n", styleWarn)
+			if !opts.JSONMode {
+				fmt.Printf("%s Build error unchanged after patch (stuck loop detected). Reverting and escalating...\n", styleWarn)
+			}
 			revertBackups(ws.Root, sessDir)
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
@@ -866,15 +902,21 @@ func executeBuildLoop(
 		planner.Error = ErrorInfo{Step: &step, Message: &errorMsg, OccurredAt: &now}
 		_ = SavePlanner(sessDir, planner)
 
-		fmt.Printf("%s Build failed (attempt %d/%d, %.1fs) → %s\n", styleCross, retry.Count, retry.Max, durationSec, buildResult.Output)
+		if !opts.JSONMode {
+			fmt.Printf("%s Build failed (attempt %d/%d, %.1fs) → %s\n", styleCross, retry.Count, retry.Max, durationSec, buildResult.Output)
+		}
 
 		if commitSHA == nil {
-			fmt.Printf("%s No git repository detected. Skipping automatic fix to avoid unsafe writes.\n", styleWarn)
+			if !opts.JSONMode {
+				fmt.Printf("%s No git repository detected. Skipping automatic fix to avoid unsafe writes.\n", styleWarn)
+			}
 			break
 		}
 
 		if retry.Count >= retry.Max {
-			fmt.Printf("%s Exhausted retries. Escalating and reverting changes...\n", styleArrow)
+			if !opts.JSONMode {
+				fmt.Printf("%s Exhausted retries. Escalating and reverting changes...\n", styleArrow)
+			}
 			revertBackups(ws.Root, sessDir)
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
@@ -887,7 +929,9 @@ func executeBuildLoop(
 		// safety valve against infinite LLM loops.
 		llmFixAttempts := 0
 		for llmFixAttempts < maxLLMFixes && totalLLMFixes < maxTotalLLMFixes {
-			fmt.Printf("%s Attempting automatic fix...\n", styleArrow)
+			if !opts.JSONMode {
+				fmt.Printf("%s Attempting automatic fix...\n", styleArrow)
+			}
 			planner.CurrentStep = "fix_code"
 			_ = SavePlanner(sessDir, planner)
 
@@ -912,7 +956,9 @@ func executeBuildLoop(
 				forceIncludeFile = fixRes.TargetFile
 				lastPatchError = ""
 				patchApplied = true
-				fmt.Printf("  %s\n\n", fixRes.Output)
+				if !opts.JSONMode {
+					fmt.Printf("  %s\n\n", fixRes.Output)
+				}
 				planner.Completed = append(planner.Completed, "fix_code")
 				_ = SavePlanner(sessDir, planner)
 				break
@@ -925,19 +971,25 @@ func executeBuildLoop(
 			if fixRes.TargetFile != "" {
 				forceIncludeFile = fixRes.TargetFile
 			}
-			fmt.Printf("  Fix attempt failed (retrying LLM): %s\n\n", fixRes.Error)
+			if !opts.JSONMode {
+				fmt.Printf("  Fix attempt failed (retrying LLM): %s\n\n", fixRes.Error)
+			}
 			continue
 		}
 
 		if (llmFixAttempts >= maxLLMFixes || totalLLMFixes >= maxTotalLLMFixes) && !patchApplied {
-			fmt.Printf("%s Fix attempts exhausted without applying a valid patch. Escalating and reverting...\n", styleWarn)
+			if !opts.JSONMode {
+				fmt.Printf("%s Fix attempts exhausted without applying a valid patch. Escalating and reverting...\n", styleWarn)
+			}
 			revertBackups(ws.Root, sessDir)
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
 			return fmt.Errorf("build failed and exhausted fix attempts. reverted using file snapshots")
 		}
 
-		fmt.Printf("%s Rebuilding...\n", styleArrow)
+		if !opts.JSONMode {
+			fmt.Printf("%s Rebuilding...\n", styleArrow)
+		}
 	} // end outer for loop
 
 	if !buildSuccess {
@@ -1027,7 +1079,7 @@ func executeDeploy(
 			return fmt.Errorf("pre-flight secret audit failed: %d missing environment variable(s) and --strict-env is set", report.MissingCount)
 		}
 
-		if opts.IsInteractive {
+		if opts.IsInteractive && !opts.JSONMode {
 			proceed, _ := cliutil.PromptConfirm("Some environment variables required by your application were not found locally (if configured in your remote deploy provider dashboard, you can safely continue). Deploy anyway?")
 			if !proceed {
 				return fmt.Errorf("deployment aborted: missing required environment variables")
@@ -1036,7 +1088,7 @@ func executeDeploy(
 	}
 
 	var approved bool
-	if opts.NonInteractive {
+	if opts.NonInteractive || opts.JSONMode {
 		AutoApprove(dep, "non-interactive")
 		approved = true
 	} else {
@@ -1064,6 +1116,25 @@ func executeDeploy(
 		}
 	}
 
+	if ws.GitRoot != "" {
+		gitRes, gitErr := tools.GitValidate{
+			WorkspaceRoot: ws.Root,
+			GitRoot:       ws.GitRoot,
+			SessionDir:    sessDir,
+			Provider:      providerName,
+		}.Execute(ctx, nil)
+		if gitErr != nil {
+			planner.Failed = append(planner.Failed, "deploy")
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("git validation before deploy failed: %w", gitErr)
+		}
+		if !gitRes.Success {
+			planner.Failed = append(planner.Failed, "deploy")
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("git validation before deploy failed: %s", gitRes.Error)
+		}
+	}
+
 	deployInput := deploy.DeployInput{
 		WorkspaceRoot: ws.Root,
 		SessionDir:    sessDir,
@@ -1085,6 +1156,19 @@ func executeDeploy(
 		fmt.Printf("\n%s\n\n", cliutil.FormatBox(fmt.Sprintf("%s Deployed successfully to %s", cliutil.IconSuccess, cliutil.StyleHighlight.Render(deployRes.URL))))
 		fmt.Printf("%s Running post-deployment health check...\n", styleArrow)
 	}
+	if dep.LastHealthyDeployment == nil {
+		if prevHealthy, err := LoadLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName); err == nil && prevHealthy != nil {
+			usePrev := true
+			if providerName == "netlify" && prevHealthy.SiteID != "" {
+				if proj, pErr := LoadProject(sessDir); pErr == nil && proj != nil && proj.NetlifySiteID != nil && *proj.NetlifySiteID != "" && prevHealthy.SiteID != *proj.NetlifySiteID {
+					usePrev = false
+				}
+			}
+			if usePrev {
+				dep.LastHealthyDeployment = prevHealthy
+			}
+		}
+	}
 	healthErr := runHealthCheck(ctx, provider, deployRes, opts.HealthCheck)
 
 	if healthErr == nil {
@@ -1093,6 +1177,9 @@ func executeDeploy(
 		}
 		dep.LastHealthyDeployment = deployRes
 		_ = SaveDeployment(sessDir, dep)
+		if saveErr := SaveLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to persist last healthy deployment: %v\n", saveErr)
+		}
 	} else {
 		if !opts.JSONMode {
 			fmt.Printf("%s Health check failed: %v\n", styleCross, healthErr)
@@ -1105,7 +1192,7 @@ func executeDeploy(
 		}
 
 		doRollback := opts.AutoRollback
-		if !doRollback && opts.IsInteractive {
+		if !doRollback && opts.IsInteractive && !opts.JSONMode {
 			// Prompt for rollback
 			fmt.Printf("\n%s A previous healthy deployment exists. Do you want to rollback to %s? [y/N]: ", styleWarn, dep.LastHealthyDeployment.URL)
 			var resp string
@@ -1135,6 +1222,9 @@ func executeDeploy(
 			if !opts.JSONMode {
 				fmt.Printf("%s Successfully rolled back to %s\n", styleCheck, dep.LastHealthyDeployment.URL)
 			}
+
+			RecordDeployment(dep, dep.LastHealthyDeployment.URL)
+			_ = SaveDeployment(sessDir, dep)
 
 			// Leave dep.LastHealthyDeployment as is, because it's still the last healthy one
 		} else {

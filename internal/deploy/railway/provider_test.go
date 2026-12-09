@@ -198,13 +198,97 @@ func TestRailwayProvider_HealthCheck(t *testing.T) {
 	}
 }
 
+func TestRailwayProvider_Deploy_ProviderRefFromCommitSHA(t *testing.T) {
+	sessDir := t.TempDir()
+	workspaceDir := t.TempDir()
+
+	_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+		"railway_project_id": "proj_123",
+		"git": map[string]any{
+			"commit_sha": "abc123def456",
+			"is_clean":   true,
+		},
+	})
+
+	runner := &fakeRunnerDynamic{
+		lookPaths: map[string]bool{"railway": true},
+		runFn: func(dir string, name string, args ...string) (string, error) {
+			if args[0] == "status" {
+				return "Project: proj_123 SUCCESS", nil
+			}
+			if args[0] == "up" {
+				return "Build complete. Deployed.", nil
+			}
+			if args[0] == "domain" {
+				return "https://my-service.up.railway.app", nil
+			}
+			return "", errors.New("unexpected args")
+		},
+		runInteractiveFn: func(dir string, name string, args ...string) error { return nil },
+	}
+
+	provider := &RailwayProvider{Runner: runner}
+	res, err := provider.Deploy(context.Background(), deploy.DeployInput{
+		WorkspaceRoot: workspaceDir,
+		SessionDir:    sessDir,
+	})
+	if err != nil {
+		t.Fatalf("Deploy failed: %v", err)
+	}
+	if res.ProviderRef != "abc123def456" {
+		t.Errorf("expected ProviderRef=abc123def456, got %q", res.ProviderRef)
+	}
+}
+
+func TestRailwayProvider_Deploy_DirtyTreeUsesDeployURL(t *testing.T) {
+	sessDir := t.TempDir()
+	workspaceDir := t.TempDir()
+
+	_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+		"railway_project_id": "proj_123",
+		"git": map[string]any{
+			"commit_sha": "abc123def456",
+			"is_clean":   false,
+		},
+	})
+
+	runner := &fakeRunnerDynamic{
+		lookPaths: map[string]bool{"railway": true},
+		runFn: func(dir string, name string, args ...string) (string, error) {
+			if args[0] == "status" {
+				return "Project: proj_123 SUCCESS", nil
+			}
+			if args[0] == "up" {
+				return "Build complete. Deployed.", nil
+			}
+			if args[0] == "domain" {
+				return "https://my-service.up.railway.app", nil
+			}
+			return "", errors.New("unexpected args")
+		},
+		runInteractiveFn: func(dir string, name string, args ...string) error { return nil },
+	}
+
+	provider := &RailwayProvider{Runner: runner}
+	res, err := provider.Deploy(context.Background(), deploy.DeployInput{
+		WorkspaceRoot: workspaceDir,
+		SessionDir:    sessDir,
+	})
+	if err != nil {
+		t.Fatalf("Deploy failed: %v", err)
+	}
+	if res.ProviderRef != "https://my-service.up.railway.app" {
+		t.Errorf("expected ProviderRef to stay deploy URL on dirty tree, got %q", res.ProviderRef)
+	}
+}
+
 func TestRailwayProvider_Rollback(t *testing.T) {
-	redeployCalled := false
+	var gotArgs []string
 	runner := &fakeRunnerDynamic{
 		lookPaths: map[string]bool{"railway": true},
 		runFn: func(dir string, name string, args ...string) (string, error) {
 			if name == "railway" && len(args) > 0 && args[0] == "redeploy" {
-				redeployCalled = true
+				gotArgs = append([]string(nil), args...)
 				return "Redeploy triggered", nil
 			}
 			return "", errors.New("unexpected command")
@@ -213,12 +297,77 @@ func TestRailwayProvider_Rollback(t *testing.T) {
 	}
 
 	provider := &RailwayProvider{Runner: runner}
-	err := provider.Rollback(context.Background(), &deploy.Deployment{URL: "https://old.up.railway.app"}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
+	err := provider.Rollback(context.Background(), &deploy.Deployment{
+		URL:         "https://old.up.railway.app",
+		ProviderRef: "deadbeef1234",
+	}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
 	if err != nil {
 		t.Fatalf("rollback failed: %v", err)
 	}
-	if !redeployCalled {
-		t.Error("expected railway redeploy to be called")
+	want := "redeploy -y --commit deadbeef1234"
+	if got := strings.Join(gotArgs, " "); got != want {
+		t.Errorf("expected args %q, got %q", want, got)
+	}
+}
+
+func TestRailwayProvider_Rollback_FallbackWithoutYesFlag(t *testing.T) {
+	var calls []string
+	runner := &fakeRunnerDynamic{
+		lookPaths: map[string]bool{"railway": true},
+		runFn: func(dir string, name string, args ...string) (string, error) {
+			cmd := strings.Join(args, " ")
+			calls = append(calls, cmd)
+			if strings.Contains(cmd, "-y") {
+				return "unknown flag -y", errors.New("exit status 1")
+			}
+			return "Redeploy triggered", nil
+		},
+		runInteractiveFn: func(dir string, name string, args ...string) error { return nil },
+	}
+
+	provider := &RailwayProvider{Runner: runner}
+	err := provider.Rollback(context.Background(), &deploy.Deployment{
+		URL:         "https://old.up.railway.app",
+		ProviderRef: "deadbeef1234",
+	}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
+	if err != nil {
+		t.Fatalf("expected fallback rollback to succeed, got: %v", err)
+	}
+	if len(calls) != 2 || calls[0] != "redeploy -y --commit deadbeef1234" || calls[1] != "redeploy --commit deadbeef1234" {
+		t.Errorf("unexpected rollback command sequence: %#v", calls)
+	}
+}
+
+func TestRailwayProvider_Rollback_RequiresCommitSHA(t *testing.T) {
+	provider := &RailwayProvider{
+		Runner: &fakeRunnerDynamic{
+			lookPaths: map[string]bool{"railway": true},
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				t.Fatalf("runner should not be invoked when ProviderRef is invalid: %v", args)
+				return "", nil
+			},
+		},
+	}
+
+	cases := []struct {
+		name string
+		dep  *deploy.Deployment
+	}{
+		{name: "nil deployment", dep: nil},
+		{name: "empty ProviderRef", dep: &deploy.Deployment{URL: "https://old.up.railway.app", ProviderRef: ""}},
+		{name: "URL ProviderRef", dep: &deploy.Deployment{URL: "https://old.up.railway.app", ProviderRef: "https://old.up.railway.app"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := provider.Rollback(context.Background(), tc.dep, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
+			if err == nil {
+				t.Fatal("expected error when ProviderRef is missing or a URL, got nil")
+			}
+			if !strings.Contains(err.Error(), "--commit") {
+				t.Errorf("expected error mentioning --commit, got: %v", err)
+			}
+		})
 	}
 }
 

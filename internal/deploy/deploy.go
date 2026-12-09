@@ -19,6 +19,7 @@ type Deployment struct {
 	URL           string
 	Provider      string
 	ProviderRef   string // opaque reference used for rollback (e.g., deploy ID, commit SHA, or URL)
+	SiteID        string `json:"site_id,omitempty"`
 	DeployedAt    time.Time
 	WorkspaceRoot string
 }

@@ -13,11 +13,9 @@ Commit an `atlas.yaml` (or `atlas.yml`) file in your target project root (`ws.Ro
 
 ## Precedence Order
 
-1. **Explicit CLI flags** (highest priority — e.g. `--provider`, `--health-path`)
+1. **Explicit CLI flags** (highest priority — e.g. `--provider`, `--model`, `--health-path`)
 2. **`atlas.yaml` / `atlas.yml`** in the resolved workspace root
 3. **Auto-detection & built-in defaults** (`.atlas/config.json`, framework detection, `GET /` returning `200`)
-
-> **Model selection exception:** During `ResolveModel`, `default_model` in `.atlas/config.json` overrides an explicit `--model` flag. Clear or update `default_model` (`atlas models default <model>`) if you need to switch models.
 
 ---
 
