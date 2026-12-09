@@ -2,7 +2,9 @@ package orchestrator
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/Yashh56/atlas/internal/deploy"
@@ -73,6 +75,31 @@ func LoadDeployment(dir string) (*DeploymentState, error) {
 
 // SaveLastHealthy persists the last healthy deployment for provider in atlasDir/last_healthy.json.
 func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
+	if err := os.MkdirAll(atlasDir, 0o755); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(atlasDir, "last_healthy.json.lock")
+	var lockFile *os.File
+	var err error
+	const maxAttempts = 50
+	for i := 0; i < maxAttempts; i++ {
+		lockFile, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		return fmt.Errorf("timed out waiting for lock %s: %w", lockPath, err)
+	}
+	defer func() {
+		_ = lockFile.Close()
+		_ = os.Remove(lockPath)
+	}()
+
 	m := make(map[string]*deploy.Deployment)
 	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

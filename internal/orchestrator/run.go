@@ -399,6 +399,13 @@ func executeAnalyzeAndValidate(
 
 		// Fail closed on unsupported Python frameworks before proceeding
 		if proj, err := LoadProject(sessDir); err == nil && proj != nil {
+			if providerName == "netlify" && (proj.NetlifySiteID == nil || *proj.NetlifySiteID == "") {
+				if rootProj, rErr := LoadProject(filepath.Join(ws.Root, ".atlas")); rErr == nil && rootProj != nil && rootProj.NetlifySiteID != nil && *rootProj.NetlifySiteID != "" {
+					siteID := *rootProj.NetlifySiteID
+					proj.NetlifySiteID = &siteID
+					_ = SaveProject(sessDir, proj)
+				}
+			}
 			framework := ""
 			if proj.Framework != nil {
 				framework = *proj.Framework
@@ -624,7 +631,7 @@ func executeBuildLoop(
 			if !opts.JSONMode {
 				fmt.Printf("\n%s\n", res.Error)
 			}
-			return fmt.Errorf("django preconditions failed")
+			return fmt.Errorf("django preconditions failed: %s", res.Error)
 		}
 	}
 
@@ -1129,7 +1136,15 @@ func executeDeploy(
 	}
 	if dep.LastHealthyDeployment == nil {
 		if prevHealthy, err := LoadLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName); err == nil && prevHealthy != nil {
-			dep.LastHealthyDeployment = prevHealthy
+			usePrev := true
+			if providerName == "netlify" && prevHealthy.SiteID != "" {
+				if proj, pErr := LoadProject(sessDir); pErr == nil && proj != nil && proj.NetlifySiteID != nil && *proj.NetlifySiteID != "" && prevHealthy.SiteID != *proj.NetlifySiteID {
+					usePrev = false
+				}
+			}
+			if usePrev {
+				dep.LastHealthyDeployment = prevHealthy
+			}
 		}
 	}
 	healthErr := runHealthCheck(ctx, provider, deployRes, opts.HealthCheck)
@@ -1140,7 +1155,9 @@ func executeDeploy(
 		}
 		dep.LastHealthyDeployment = deployRes
 		_ = SaveDeployment(sessDir, dep)
-		_ = SaveLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName, deployRes)
+		if saveErr := SaveLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to persist last healthy deployment: %v\n", saveErr)
+		}
 	} else {
 		if !opts.JSONMode {
 			fmt.Printf("%s Health check failed: %v\n", styleCross, healthErr)
@@ -1183,6 +1200,9 @@ func executeDeploy(
 			if !opts.JSONMode {
 				fmt.Printf("%s Successfully rolled back to %s\n", styleCheck, dep.LastHealthyDeployment.URL)
 			}
+
+			RecordDeployment(dep, dep.LastHealthyDeployment.URL)
+			_ = SaveDeployment(sessDir, dep)
 
 			// Leave dep.LastHealthyDeployment as is, because it's still the last healthy one
 		} else {

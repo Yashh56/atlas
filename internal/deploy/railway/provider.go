@@ -161,10 +161,11 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	var gitProj struct {
 		Git struct {
 			CommitSHA *string `json:"commit_sha"`
+			IsClean   *bool   `json:"is_clean"`
 		} `json:"git"`
 	}
 	if err := state.LoadJSON(in.SessionDir, "project.json", &gitProj); err == nil {
-		if gitProj.Git.CommitSHA != nil && *gitProj.Git.CommitSHA != "" {
+		if gitProj.Git.IsClean != nil && *gitProj.Git.IsClean && gitProj.Git.CommitSHA != nil && *gitProj.Git.CommitSHA != "" {
 			providerRef = *gitProj.Git.CommitSHA
 		}
 	}

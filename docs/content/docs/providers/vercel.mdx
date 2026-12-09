@@ -50,7 +50,9 @@ Unlike some other deployment platforms, Vercel deployments via Atlas use the Ver
 ## Health Checks and Rollbacks
 Following a successful deployment, Atlas runs an HTTP Health Check against the new Vercel deployment URL. If the deployment is unhealthy (e.g., serving 500 errors):
 1. Atlas warns you and prompts to automatically rollback.
-2. If confirmed (or if `--auto-rollback-on-unhealthy` is set), Atlas uses the Vercel CLI (`vercel rollback <URL> --yes`) to instantly revert custom domains and routing to the last known healthy deployment.
+2. If confirmed (or if `--auto-rollback-on-unhealthy` is set), Atlas uses the Vercel CLI (`vercel rollback <URL> --yes`) to instantly revert custom domains and routing to the last known healthy deployment recorded in `.atlas/last_healthy.json`.
+
+> **Persistent workspace requirement:** Cross-run rollback relies on `.atlas/last_healthy.json` surviving between runs. In ephemeral CI runners (such as GitHub Actions fresh checkouts), cache and restore `.atlas/last_healthy.json` across runs (see the [CI/CD guide](/docs/ci-cd)).
 
 ## Capability Summary
 
@@ -60,4 +62,4 @@ Following a successful deployment, Atlas runs an HTTP Health Check against the n
 | **Backend Services / Databases** | Experimental (Express/Node.js serverless) / Unsupported (long-running APIs & DBs) | Express/Node.js requires serverless config; use Render or Railway for long-running APIs and Postgres |
 | **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Deploys local workspace directly via Vercel CLI; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
 | **Synthetic Health Checks** | Supported | HTTP status check after deploy (`atlas.yaml` customizable) |
-| **Automated Rollback** | Supported | Runs `vercel rollback <URL> --yes` targeting `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` |
+| **Automated Rollback** | Supported (persistent workspace) | Runs `vercel rollback <URL> --yes` targeting `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` (cache `.atlas/last_healthy.json` in ephemeral CI) |

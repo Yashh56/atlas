@@ -44,6 +44,14 @@ jobs:
       - name: Install Atlas
         run: curl -fsSL https://atlas.yashh56.dev/install.sh | sh
 
+      - name: Restore Atlas rollback state
+        uses: actions/cache@v4
+        with:
+          path: .atlas/last_healthy.json
+          key: atlas-last-healthy-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            atlas-last-healthy-${{ github.ref_name }}-
+
       - name: Deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -68,4 +76,6 @@ Pass `--json` to integrate Atlas into scripts or internal developer portals:
 atlas . --action deploy --provider railway --model groq --yes --json
 ```
 
-Atlas suppresses spinners and interactive status output, emitting a single `PipelineSummary` JSON payload on stdout containing `success`, `session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, and `error`.
+Atlas suppresses orchestrator spinners and interactive status output, emitting a `PipelineSummary` JSON payload on stdout containing `success`, `session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, and `error`.
+
+> **Note:** During `deploy` runs, some provider authentication and readiness-polling helpers (such as Railway CLI polling) may still print status text to stdout before `PipelineSummary`. Only `build` and `test` actions are strictly JSON-only on stdout today.

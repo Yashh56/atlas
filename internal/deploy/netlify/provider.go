@@ -117,6 +117,7 @@ func (n *NetlifyProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		URL:         out.URL,
 		Provider:    "netlify",
 		ProviderRef: out.DeployID,
+		SiteID:      siteID,
 		DeployedAt:  time.Now().UTC(),
 	}, nil
 }
@@ -141,6 +142,9 @@ func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 	}
 	if siteID == "" {
 		return fmt.Errorf("netlify rollback: no netlify_site_id found in project.json")
+	}
+	if to.SiteID != "" && to.SiteID != siteID {
+		return fmt.Errorf("netlify rollback: deployment site %q does not match resolved site %q", to.SiteID, siteID)
 	}
 
 	token := in.Token

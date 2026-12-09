@@ -82,6 +82,33 @@ func TestNetlifyProvider_Deploy_SiteResolution(t *testing.T) {
 	if updatedProj.NetlifySiteID != "test-site-id-123" {
 		t.Errorf("expected site ID to be saved, got %s", updatedProj.NetlifySiteID)
 	}
+	if res.SiteID != "test-site-id-123" {
+		t.Errorf("expected Deployment.SiteID=test-site-id-123, got %q", res.SiteID)
+	}
+}
+
+func TestNetlifyProvider_Rollback_RejectsMismatchedSiteID(t *testing.T) {
+	sessDir := t.TempDir()
+	_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+		"netlify_site_id": "site-current",
+	})
+
+	provider := &NetlifyProvider{}
+	err := provider.Rollback(context.Background(), &deploy.Deployment{
+		URL:         "https://old.netlify.app",
+		Provider:    "netlify",
+		ProviderRef: "dep-123",
+		SiteID:      "site-other",
+	}, deploy.DeployInput{
+		SessionDir: sessDir,
+		Token:      "test-token",
+	})
+	if err == nil {
+		t.Fatal("expected error when deployment SiteID mismatches resolved site ID, got nil")
+	}
+	if !strings.Contains(err.Error(), "does not match resolved site") {
+		t.Errorf("expected site mismatch error, got: %v", err)
+	}
 }
 
 func ptr(s string) *string {

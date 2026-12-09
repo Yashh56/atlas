@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,5 +68,46 @@ func TestSaveAndLoadLastHealthy_RoundTrip(t *testing.T) {
 	}
 	if gotMissingProvider != nil {
 		t.Fatalf("expected nil for unrecorded provider, got: %+v", gotMissingProvider)
+	}
+}
+
+func TestSaveLastHealthy_ConcurrentProvidersPreserved(t *testing.T) {
+	atlasDir := t.TempDir()
+	providers := []string{"railway", "render", "netlify", "vercel"}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(providers))
+	for _, p := range providers {
+		p := p
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dep := &deploy.Deployment{
+				URL:           fmt.Sprintf("https://%s.example.com", p),
+				Provider:      p,
+				ProviderRef:   "ref-" + p,
+				DeployedAt:    time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC),
+				WorkspaceRoot: "/tmp/ws",
+			}
+			if err := SaveLastHealthy(atlasDir, p, dep); err != nil {
+				errs <- fmt.Errorf("SaveLastHealthy(%s): %w", p, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	for _, p := range providers {
+		got, err := LoadLastHealthy(atlasDir, p)
+		if err != nil {
+			t.Fatalf("LoadLastHealthy(%s): %v", p, err)
+		}
+		if got == nil || got.ProviderRef != "ref-"+p {
+			t.Fatalf("expected provider %s to be preserved, got: %+v", p, got)
+		}
 	}
 }

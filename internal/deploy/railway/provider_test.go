@@ -206,6 +206,7 @@ func TestRailwayProvider_Deploy_ProviderRefFromCommitSHA(t *testing.T) {
 		"railway_project_id": "proj_123",
 		"git": map[string]any{
 			"commit_sha": "abc123def456",
+			"is_clean":   true,
 		},
 	})
 
@@ -236,6 +237,48 @@ func TestRailwayProvider_Deploy_ProviderRefFromCommitSHA(t *testing.T) {
 	}
 	if res.ProviderRef != "abc123def456" {
 		t.Errorf("expected ProviderRef=abc123def456, got %q", res.ProviderRef)
+	}
+}
+
+func TestRailwayProvider_Deploy_DirtyTreeUsesDeployURL(t *testing.T) {
+	sessDir := t.TempDir()
+	workspaceDir := t.TempDir()
+
+	_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+		"railway_project_id": "proj_123",
+		"git": map[string]any{
+			"commit_sha": "abc123def456",
+			"is_clean":   false,
+		},
+	})
+
+	runner := &fakeRunnerDynamic{
+		lookPaths: map[string]bool{"railway": true},
+		runFn: func(dir string, name string, args ...string) (string, error) {
+			if args[0] == "status" {
+				return "Project: proj_123 SUCCESS", nil
+			}
+			if args[0] == "up" {
+				return "Build complete. Deployed.", nil
+			}
+			if args[0] == "domain" {
+				return "https://my-service.up.railway.app", nil
+			}
+			return "", errors.New("unexpected args")
+		},
+		runInteractiveFn: func(dir string, name string, args ...string) error { return nil },
+	}
+
+	provider := &RailwayProvider{Runner: runner}
+	res, err := provider.Deploy(context.Background(), deploy.DeployInput{
+		WorkspaceRoot: workspaceDir,
+		SessionDir:    sessDir,
+	})
+	if err != nil {
+		t.Fatalf("Deploy failed: %v", err)
+	}
+	if res.ProviderRef != "https://my-service.up.railway.app" {
+		t.Errorf("expected ProviderRef to stay deploy URL on dirty tree, got %q", res.ProviderRef)
 	}
 }
 

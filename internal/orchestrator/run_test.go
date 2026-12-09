@@ -270,7 +270,7 @@ func TestRun_JSONMode_StdoutPurity(t *testing.T) {
 	runErr := Run(context.Background(), tempDir, "", RunOptions{
 		Action:       ActionBuild,
 		JSONMode:     true,
-		BuildCommand: "cmd /c echo ok",
+		BuildCommand: "echo ok",
 	})
 
 	_ = w.Close()
@@ -295,5 +295,27 @@ func TestRun_JSONMode_StdoutPurity(t *testing.T) {
 	}
 	if !summary.Success {
 		t.Errorf("expected summary.Success=true, got false (error: %s)", summary.Error)
+	}
+}
+
+func TestExecuteBuildLoop_DjangoPreconditionsErrorIncludesDetails(t *testing.T) {
+	tempDir := t.TempDir()
+	sessDir := t.TempDir()
+
+	ws := &workspace.Workspace{Root: tempDir, Exists: true}
+	sess := session.New(tempDir)
+	planner := NewPlanner("deploy")
+	llm := &mockLLMModel{}
+
+	opts := RunOptions{JSONMode: true, Action: ActionDeploy}
+	err := executeBuildLoop(context.Background(), ws, sess, sessDir, planner, llm, nil, "django", "pip", "render", opts)
+	if err == nil {
+		t.Fatal("expected error when django preconditions fail, got nil")
+	}
+	if !strings.Contains(err.Error(), "django preconditions failed:") {
+		t.Errorf("expected error to contain 'django preconditions failed:', got: %v", err)
+	}
+	if strings.TrimSpace(strings.TrimPrefix(err.Error(), "django preconditions failed:")) == "" {
+		t.Errorf("expected error to include precondition failure details, got: %v", err)
 	}
 }
