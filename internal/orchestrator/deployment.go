@@ -90,6 +90,10 @@ func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
 		if !errors.Is(err, os.ErrExist) {
 			return err
 		}
+		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > 10*time.Second {
+			_ = os.Remove(lockPath)
+			continue
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if err != nil {

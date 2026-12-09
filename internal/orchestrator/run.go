@@ -514,7 +514,10 @@ func executeAnalyzeAndValidate(
 							Args:    []string{"stash", "push", "-u", "-m", "atlas pre-deploy stash"},
 							Dir:     ws.Root,
 						}
-						stashCmd.Execute(ctx, sess)
+						stashRes, stashErr := stashCmd.Execute(ctx, sess)
+						if stashErr == nil && stashRes.Success {
+							_, _ = gitVal.Execute(ctx, sess)
+						}
 
 						// Load project state so we return the framework/package manager
 						var commitSHA *string
@@ -1110,6 +1113,25 @@ func executeDeploy(
 	if token == "" && store != nil {
 		if meta, ok, _ := store.GetMeta(providerName); ok && meta.Method == credentials.MethodStoredToken {
 			token, _ = store.GetSecret(providerName)
+		}
+	}
+
+	if ws.GitRoot != "" {
+		gitRes, gitErr := tools.GitValidate{
+			WorkspaceRoot: ws.Root,
+			GitRoot:       ws.GitRoot,
+			SessionDir:    sessDir,
+			Provider:      providerName,
+		}.Execute(ctx, nil)
+		if gitErr != nil {
+			planner.Failed = append(planner.Failed, "deploy")
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("git validation before deploy failed: %w", gitErr)
+		}
+		if !gitRes.Success {
+			planner.Failed = append(planner.Failed, "deploy")
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("git validation before deploy failed: %s", gitRes.Error)
 		}
 	}
 

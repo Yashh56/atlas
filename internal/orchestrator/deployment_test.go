@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -109,5 +111,36 @@ func TestSaveLastHealthy_ConcurrentProvidersPreserved(t *testing.T) {
 		if got == nil || got.ProviderRef != "ref-"+p {
 			t.Fatalf("expected provider %s to be preserved, got: %+v", p, got)
 		}
+	}
+}
+
+func TestSaveLastHealthy_RecoversStaleLock(t *testing.T) {
+	atlasDir := t.TempDir()
+	lockPath := filepath.Join(atlasDir, "last_healthy.json.lock")
+	if err := os.WriteFile(lockPath, []byte{}, 0o600); err != nil {
+		t.Fatalf("failed to create stale lockfile: %v", err)
+	}
+	staleTime := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(lockPath, staleTime, staleTime); err != nil {
+		t.Fatalf("failed to backdate lockfile mtime: %v", err)
+	}
+
+	dep := &deploy.Deployment{
+		URL:           "https://app.up.railway.app",
+		Provider:      "railway",
+		ProviderRef:   "stale123",
+		DeployedAt:    time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC),
+		WorkspaceRoot: "/tmp/ws",
+	}
+	if err := SaveLastHealthy(atlasDir, "railway", dep); err != nil {
+		t.Fatalf("expected SaveLastHealthy to recover from stale lock, got: %v", err)
+	}
+
+	got, err := LoadLastHealthy(atlasDir, "railway")
+	if err != nil {
+		t.Fatalf("LoadLastHealthy: %v", err)
+	}
+	if got == nil || got.ProviderRef != "stale123" {
+		t.Fatalf("expected saved deployment after stale lock recovery, got: %+v", got)
 	}
 }
