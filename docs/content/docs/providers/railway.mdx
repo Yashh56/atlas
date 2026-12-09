@@ -49,7 +49,7 @@ Railway services do not expose public endpoints by default. During deployment, A
 3. Performs synthetic HTTP health checks against the live domain to verify application startup.
 
 ### Rollback & Log Streaming
-- If a post-deployment health check fails and a `LastHealthyDeployment` is present in the current session, Atlas prompts to run `railway redeploy` (note: `RailwayProvider.Rollback` currently invokes `railway redeploy` without selecting a specific `LastHealthyDeployment` ID, and new runs start with `LastHealthyDeployment` as `nil`).
+- If a post-deployment health check fails and a prior `LastHealthyDeployment` with a recorded commit SHA exists in `.atlas/last_healthy.json`, Atlas prompts (or auto-triggers with `--auto-rollback-on-unhealthy`) `railway redeploy -y --commit <SHA>`.
 - You can inspect real-time application logs using:
   ```bash
   atlas logs --provider railway
@@ -63,4 +63,4 @@ Railway services do not expose public endpoints by default. During deployment, A
 | **Backend Services & Databases** | Supported | Node, Go, Python/Django + PostgreSQL (`railway add --database postgres`) |
 | **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Deploys via `railway up --detach`; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
 | **Synthetic Health Checks** | Supported | Auto-provisions `*.up.railway.app` domain and checks HTTP status |
-| **Automated Rollback** | Unsupported (cross-run) | Each run starts a fresh `DeploymentState` (`LastHealthyDeployment` is `nil`), and `railway redeploy` does not yet target a specific deployment ID |
+| **Automated Rollback** | Supported (Git-backed apps) | Runs `railway redeploy -y --commit <SHA>` targeting `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` |

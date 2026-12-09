@@ -68,6 +68,4 @@ Pass `--json` to integrate Atlas into scripts or internal developer portals:
 atlas . --action deploy --provider railway --model groq --yes --json
 ```
 
-Atlas suppresses spinners and emits a `PipelineSummary` JSON payload containing `success`, `session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, and `error`.
-
-> **Note:** In the current implementation, stdout is not guaranteed to contain JSON only—for example, a clean first build prints `Build succeeded` to stdout before the deferred JSON summary. Do not pipe raw stdout directly into `jq` or a strict JSON parser without stripping leading status lines.
+Atlas suppresses spinners and interactive status output, emitting a single `PipelineSummary` JSON payload on stdout containing `success`, `session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, and `error`.
