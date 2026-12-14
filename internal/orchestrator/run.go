@@ -280,17 +280,33 @@ func executeSetup(ctx context.Context, workspacePath, providerName string, opts 
 		fmt.Printf("%s Could not open credential store: %v — continuing without it\n\n", styleWarn, storeErr)
 	}
 
-	if opts.ModelOverride != "" {
+	if strings.EqualFold(opts.ModelOverride, "none") {
+		llmModel = nil
+		if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", "none (AI self-healing disabled)"))
+		}
+	} else if opts.ModelOverride == "" {
+		var resolveErr error
+		llmModel, resolveErr = llm.ResolveModel(cfg, store)
+		if resolveErr != nil {
+			llmModel = nil
+			if !opts.JSONMode {
+				fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", "none (AI self-healing disabled)"))
+			}
+		} else if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		}
+	} else {
 		cfg.LLMProvider = opts.ModelOverride
 		cfg.DefaultModel = ""
-	}
-	llmModel, err = llm.ResolveModel(cfg, store)
-	if err != nil {
-		err = fmt.Errorf("orchestrator: resolving LLM model: %w", err)
-		return
-	}
-	if !opts.JSONMode {
-		fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		llmModel, err = llm.ResolveModel(cfg, store)
+		if err != nil {
+			err = fmt.Errorf("orchestrator: resolving LLM model: %w", err)
+			return
+		}
+		if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		}
 	}
 
 	if providerName != "" && opts.Action.IsDeploy() {
@@ -904,6 +920,13 @@ func executeBuildLoop(
 
 		if !opts.JSONMode {
 			fmt.Printf("%s Build failed (attempt %d/%d, %.1fs) → %s\n", styleCross, retry.Count, retry.Max, durationSec, buildResult.Output)
+		}
+
+		if llmModel == nil {
+			revertBackups(ws.Root, sessDir)
+			planner.CurrentStep = "failed"
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("build failed and no LLM model/API key is configured for automatic fixes (pass --model <provider> or run 'atlas models set <provider>')")
 		}
 
 		if commitSHA == nil {

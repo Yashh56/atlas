@@ -284,6 +284,9 @@ func (m *wizardModel) updateModelSelect(msg tea.Msg) (tea.Model, tea.Cmd) {
 			i, ok := m.list.SelectedItem().(item)
 			if ok {
 				m.selectedModel = i.title
+				if m.selectedModel == "none" {
+					return m, func() tea.Msg { return advanceStepMsg{} }
+				}
 				if m.selectedModel == "local" {
 					m.step = stepLocalModelLoading
 					return m, fetchLocalModelsCmd()
@@ -448,7 +451,9 @@ func (i item) Description() string { return i.desc }
 func (i item) FilterValue() string { return i.title }
 
 func createModelList(store *credentials.Store) list.Model {
-	var items []list.Item
+	items := []list.Item{
+		item{title: "none", desc: "Deploy without AI self-healing (no API key needed)"},
+	}
 
 	for _, p := range llmProviderEnvVars {
 		status := "✗ not configured"
