@@ -270,9 +270,6 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		deployAction = string(a)
 		deployProvider = p
 	} else if !isInteractive {
-		if deployModel == "" {
-			return fmt.Errorf("--model flag is required when running non-interactively")
-		}
 		if deployAction == "" {
 			return fmt.Errorf("--action flag is required when running non-interactively")
 		}
@@ -281,9 +278,6 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if deployModel == "" {
-		return fmt.Errorf("no model resolved")
-	}
 	if deployAction == "" {
 		return fmt.Errorf("no action resolved")
 	}

@@ -298,3 +298,40 @@ func TestHasRootAppFramework(t *testing.T) {
 	_ = os.Remove(goMod)
 }
 
+func TestRunPipeline_KeylessNonInteractiveAllowed(t *testing.T) {
+	origModel := deployModel
+	origAction := deployAction
+	origProvider := deployProvider
+	origNonInteractive := nonInteractiveFlag
+	origPathFlag := pathFlag
+	origJSON := jsonFlag
+	defer func() {
+		deployModel = origModel
+		deployAction = origAction
+		deployProvider = origProvider
+		nonInteractiveFlag = origNonInteractive
+		pathFlag = origPathFlag
+		jsonFlag = origJSON
+	}()
+
+	tempDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg", "scripts": {"build": "echo ok"}}`), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "node_modules"), 0755)
+
+	deployModel = ""
+	deployAction = ""
+	deployProvider = ""
+	pathFlag = ""
+	nonInteractiveFlag = false
+	jsonFlag = false
+
+	cmd := rootCmd
+	cmd.SetArgs([]string{"--path", tempDir, "--action", "build", "--yes", "--json"})
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected keyless non-interactive build to succeed, got: %v", err)
+	}
+}
+

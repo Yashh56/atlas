@@ -89,3 +89,39 @@ func TestWizard_UpdateProviderSelect_Railway(t *testing.T) {
 		t.Errorf("expected selectedProvider == 'railway', got %q", wm.selectedProvider)
 	}
 }
+
+func TestWizard_ModelNoneInListAndSelectAdvancesWithoutPrompt(t *testing.T) {
+	l := createModelList(nil)
+	items := l.Items()
+	if len(items) == 0 {
+		t.Fatal("expected non-empty model list")
+	}
+	first, ok := items[0].(item)
+	if !ok || first.title != "none" {
+		t.Fatalf("expected first model item to be 'none', got %+v", items[0])
+	}
+
+	m := &wizardModel{
+		step: stepModelSelect,
+		list: l,
+	}
+	m.list.Select(0)
+
+	newModel, cmd := m.updateModelSelect(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected non-nil cmd advancing step when selecting 'none'")
+	}
+	wm, ok := newModel.(*wizardModel)
+	if !ok {
+		t.Fatalf("expected *wizardModel")
+	}
+	if wm.selectedModel != "none" {
+		t.Errorf("expected selectedModel == 'none', got %q", wm.selectedModel)
+	}
+	if wm.step == stepModelInput {
+		t.Errorf("expected 'none' selection not to enter stepModelInput")
+	}
+	if _, isAdvance := cmd().(advanceStepMsg); !isAdvance {
+		t.Errorf("expected advanceStepMsg from cmd()")
+	}
+}

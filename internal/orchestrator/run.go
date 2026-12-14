@@ -280,17 +280,33 @@ func executeSetup(ctx context.Context, workspacePath, providerName string, opts 
 		fmt.Printf("%s Could not open credential store: %v — continuing without it\n\n", styleWarn, storeErr)
 	}
 
-	if opts.ModelOverride != "" {
+	if strings.EqualFold(opts.ModelOverride, "none") {
+		llmModel = nil
+		if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", "none (AI self-healing disabled)"))
+		}
+	} else if opts.ModelOverride == "" {
+		var resolveErr error
+		llmModel, resolveErr = llm.ResolveModel(cfg, store)
+		if resolveErr != nil {
+			llmModel = nil
+			if !opts.JSONMode {
+				fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", "none (AI self-healing disabled)"))
+			}
+		} else if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		}
+	} else {
 		cfg.LLMProvider = opts.ModelOverride
 		cfg.DefaultModel = ""
-	}
-	llmModel, err = llm.ResolveModel(cfg, store)
-	if err != nil {
-		err = fmt.Errorf("orchestrator: resolving LLM model: %w", err)
-		return
-	}
-	if !opts.JSONMode {
-		fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		llmModel, err = llm.ResolveModel(cfg, store)
+		if err != nil {
+			err = fmt.Errorf("orchestrator: resolving LLM model: %w", err)
+			return
+		}
+		if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		}
 	}
 
 	if providerName != "" && opts.Action.IsDeploy() {
@@ -700,6 +716,7 @@ func executeBuildLoop(
 		}
 	}
 
+	deterministicInstallAttempted := false
 	for {
 		totalBuildAttempts++
 		if totalBuildAttempts > maxTotalBuildAttempts {
@@ -840,8 +857,9 @@ func executeBuildLoop(
 			}
 		}
 
-		// Deterministic Auto-Fix: If it's just missing dependencies, bypass the LLM and fix natively
-		if framework == "go" && (strings.Contains(errorMsg, "missing go.sum entry") || strings.Contains(errorMsg, "no required module provides package")) {
+		// Deterministic Auto-Fix: If it's just missing dependencies, bypass the LLM and fix natively (at most once)
+		if !deterministicInstallAttempted && framework == "go" && (strings.Contains(errorMsg, "missing go.sum entry") || strings.Contains(errorMsg, "no required module provides package")) {
+			deterministicInstallAttempted = true
 			if !opts.JSONMode {
 				fmt.Printf("%s Missing dependencies detected. Running 'go mod tidy'...\n", styleArrow)
 			}
@@ -855,12 +873,13 @@ func executeBuildLoop(
 			}
 		}
 
-		if packageManager != "" && (strings.Contains(errorMsg, "Cannot find module") ||
+		if !deterministicInstallAttempted && packageManager != "" && (strings.Contains(errorMsg, "Cannot find module") ||
 			strings.Contains(errorMsg, "npm ERR! missing script") ||
 			strings.Contains(errorMsg, "is not recognized as an internal or external command") ||
 			strings.Contains(errorMsg, "command not found") ||
 			strings.Contains(errorMsg, "ELIFECYCLE") ||
 			strings.Contains(errorMsg, "vite: not found")) {
+			deterministicInstallAttempted = true
 			if !opts.JSONMode {
 				fmt.Printf("%s Missing dependencies or CLI binary detected. Running '%s install'...\n", styleArrow, packageManager)
 			}
@@ -904,6 +923,13 @@ func executeBuildLoop(
 
 		if !opts.JSONMode {
 			fmt.Printf("%s Build failed (attempt %d/%d, %.1fs) → %s\n", styleCross, retry.Count, retry.Max, durationSec, buildResult.Output)
+		}
+
+		if llmModel == nil {
+			revertBackups(ws.Root, sessDir)
+			planner.CurrentStep = "failed"
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("build failed and no LLM model/API key is configured for automatic fixes (pass --model <provider> or run 'atlas models set <provider>')")
 		}
 
 		if commitSHA == nil {

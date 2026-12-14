@@ -5,7 +5,7 @@ description: How Atlas diagnoses failed builds with FixCode, applies exact-match
 
 # Self-Healing Builds
 
-Atlas is a deterministic deployment pipeline with **one bounded AI step**: `FixCode`. When a local build passes, no LLM is called. When a build fails, Atlas enters a tightly bounded diagnose-and-repair loop.
+Atlas is a deterministic deployment pipeline with **one bounded AI step**: `FixCode`. When a local build passes, no LLM is called—and no LLM API key is required to build, test, or deploy (omit `--model` when no project model is set, or pass `--model none` to override a `model` configured in `atlas.yaml`). When a build fails and no deterministic pre-check resolves it, Atlas enters a tightly bounded diagnose-and-repair loop if an LLM model is configured.
 
 ---
 

@@ -14,6 +14,7 @@ import (
 	"github.com/Yashh56/atlas/internal/session"
 	"github.com/Yashh56/atlas/internal/state"
 	"github.com/Yashh56/atlas/internal/workspace"
+	keyring "github.com/zalando/go-keyring"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -317,5 +318,98 @@ func TestExecuteBuildLoop_DjangoPreconditionsErrorIncludesDetails(t *testing.T) 
 	}
 	if strings.TrimSpace(strings.TrimPrefix(err.Error(), "django preconditions failed:")) == "" {
 		t.Errorf("expected error to include precondition failure details, got: %v", err)
+	}
+}
+
+func clearLLMTestEnv(t *testing.T) {
+	t.Helper()
+	keyring.MockInit()
+	cfgDir := t.TempDir()
+	t.Setenv("HOME", cfgDir)
+	t.Setenv("APPDATA", cfgDir)
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	for _, k := range []string{
+		"ANTHROPIC_API_KEY",
+		"OPENAI_API_KEY",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GROQ_API_KEY",
+		"MISTRAL_API_KEY",
+		"XAI_API_KEY",
+		"OPENROUTER_API_KEY",
+	} {
+		t.Setenv(k, "")
+	}
+}
+
+func TestRun_KeylessBuild_SucceedsWithoutModel(t *testing.T) {
+	clearLLMTestEnv(t)
+	tempDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg", "scripts": {"build": "echo ok"}}`), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "node_modules"), 0755)
+
+	err := Run(context.Background(), tempDir, "", RunOptions{
+		Action:        ActionBuild,
+		JSONMode:      true,
+		ModelOverride: "",
+		BuildCommand:  "echo ok",
+	})
+	if err != nil {
+		t.Fatalf("expected keyless build to succeed, got: %v", err)
+	}
+}
+
+func TestRun_ModelNone_SucceedsWithoutModel(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "test-openai-key")
+	tempDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg", "scripts": {"build": "echo ok"}}`), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "node_modules"), 0755)
+
+	err := Run(context.Background(), tempDir, "", RunOptions{
+		Action:        ActionBuild,
+		JSONMode:      true,
+		ModelOverride: "none",
+		BuildCommand:  "echo ok",
+	})
+	if err != nil {
+		t.Fatalf("expected --model none build to succeed, got: %v", err)
+	}
+}
+
+func TestRun_KeylessBuildFailure_ReturnsActionableError(t *testing.T) {
+	clearLLMTestEnv(t)
+	tempDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tempDir, "package.json"), []byte(`{"name": "test-pkg", "scripts": {"build": "exit 1"}}`), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "node_modules"), 0755)
+
+	err := Run(context.Background(), tempDir, "", RunOptions{
+		Action:        ActionBuild,
+		JSONMode:      true,
+		ModelOverride: "",
+		BuildCommand:  "exit 1",
+	})
+	if err == nil {
+		t.Fatal("expected error on failing keyless build, got nil")
+	}
+	if !strings.Contains(err.Error(), "no LLM model/API key is configured") {
+		t.Errorf("expected actionable error containing 'no LLM model/API key is configured', got: %v", err)
+	}
+}
+
+func TestRun_ExplicitModelMissingKey_FailsFast(t *testing.T) {
+	clearLLMTestEnv(t)
+	tempDir := t.TempDir()
+
+	err := Run(context.Background(), tempDir, "", RunOptions{
+		Action:        ActionBuild,
+		JSONMode:      true,
+		ModelOverride: "groq",
+		BuildCommand:  "echo ok",
+	})
+	if err == nil {
+		t.Fatal("expected explicit model with missing key to fail fast, got nil")
+	}
+	if !strings.Contains(err.Error(), "resolving LLM model") {
+		t.Errorf("expected error resolving LLM model, got: %v", err)
 	}
 }
