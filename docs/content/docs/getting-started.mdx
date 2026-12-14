@@ -35,9 +35,9 @@ cd atlas
 go build -o atlas ./cmd/atlas
 ```
 
-## Configuring LLM Providers
+## Configuring LLM Providers (Optional)
 
-Atlas requires an LLM API key to perform its "self-healing" build checks. You can provide this securely via the CLI. Atlas supports Anthropic, OpenAI, Mistral, Gemini, Groq, and xAI.
+Atlas only needs an LLM API key if a build fails and you want `FixCode` to repair it automatically. If your project already builds cleanly, you can deploy without any LLM key (choose `none` in the interactive wizard or omit `--model` / pass `--model none` in CLI/CI runs). Atlas supports Anthropic, OpenAI, Mistral, Gemini, Groq, Grok (`xai`), and local Ollama (`local`).
 
 ```bash
 # Example: Store your Anthropic key securely in the OS keychain

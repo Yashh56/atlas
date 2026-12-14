@@ -47,9 +47,9 @@ iwr -useb https://raw.githubusercontent.com/Yashh56/atlas/master/install.ps1 | i
 go install github.com/Yashh56/atlas/cmd/atlas@latest
 ```
 
-### 2. Set your LLM API key
+### 2. Optional: Set an LLM API key (only needed for self-healing broken builds)
 
-Atlas requires an LLM to fix broken builds. We support Anthropic, OpenAI, Mistral, Gemini, Groq, and xAI.
+If your project already builds cleanly, you do not need an LLM API key to deploy. To enable automatic build fixes (`FixCode`), configure Anthropic, OpenAI, Mistral, Gemini, Groq, xAI (`grok`), or a local Ollama endpoint (`local`):
 
 ```bash
 # Example: Store your Anthropic key securely via the CLI wizard
