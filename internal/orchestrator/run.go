@@ -716,6 +716,7 @@ func executeBuildLoop(
 		}
 	}
 
+	deterministicInstallAttempted := false
 	for {
 		totalBuildAttempts++
 		if totalBuildAttempts > maxTotalBuildAttempts {
@@ -856,8 +857,9 @@ func executeBuildLoop(
 			}
 		}
 
-		// Deterministic Auto-Fix: If it's just missing dependencies, bypass the LLM and fix natively
-		if framework == "go" && (strings.Contains(errorMsg, "missing go.sum entry") || strings.Contains(errorMsg, "no required module provides package")) {
+		// Deterministic Auto-Fix: If it's just missing dependencies, bypass the LLM and fix natively (at most once)
+		if !deterministicInstallAttempted && framework == "go" && (strings.Contains(errorMsg, "missing go.sum entry") || strings.Contains(errorMsg, "no required module provides package")) {
+			deterministicInstallAttempted = true
 			if !opts.JSONMode {
 				fmt.Printf("%s Missing dependencies detected. Running 'go mod tidy'...\n", styleArrow)
 			}
@@ -871,12 +873,13 @@ func executeBuildLoop(
 			}
 		}
 
-		if packageManager != "" && (strings.Contains(errorMsg, "Cannot find module") ||
+		if !deterministicInstallAttempted && packageManager != "" && (strings.Contains(errorMsg, "Cannot find module") ||
 			strings.Contains(errorMsg, "npm ERR! missing script") ||
 			strings.Contains(errorMsg, "is not recognized as an internal or external command") ||
 			strings.Contains(errorMsg, "command not found") ||
 			strings.Contains(errorMsg, "ELIFECYCLE") ||
 			strings.Contains(errorMsg, "vite: not found")) {
+			deterministicInstallAttempted = true
 			if !opts.JSONMode {
 				fmt.Printf("%s Missing dependencies or CLI binary detected. Running '%s install'...\n", styleArrow, packageManager)
 			}

@@ -325,6 +325,7 @@ func clearLLMTestEnv(t *testing.T) {
 	t.Helper()
 	keyring.MockInit()
 	cfgDir := t.TempDir()
+	t.Setenv("HOME", cfgDir)
 	t.Setenv("APPDATA", cfgDir)
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	for _, k := range []string{
