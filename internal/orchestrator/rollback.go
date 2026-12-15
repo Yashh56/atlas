@@ -163,11 +163,17 @@ func Rollback(ctx context.Context, workspacePath string, opts RollbackOptions) (
 		fmt.Fprintf(out, "%s Rolling back %s to %s...\n", styleArrow, providerName, target.URL)
 	}
 
+	progressOut := out
+	if opts.JSONMode {
+		progressOut = io.Discard
+	}
+
 	deployInput := deploy.DeployInput{
-		WorkspaceRoot: ws.Root,
-		SessionDir:    sessDir,
-		Environment:   "production",
-		Token:         token,
+		WorkspaceRoot:  ws.Root,
+		SessionDir:     sessDir,
+		Environment:    "production",
+		Token:          token,
+		ProgressWriter: progressOut,
 	}
 
 	if err := provider.Rollback(ctx, target, deployInput); err != nil {
@@ -228,22 +234,29 @@ func resolveRollbackProvider(
 		}
 
 		if token == "" {
+			authIn := opts.Input
+			if authIn == nil {
+				authIn = os.Stdin
+			}
+			if !opts.IsInteractive || opts.JSONMode {
+				authIn = strings.NewReader("")
+			}
 			cfg, _ := config.Load(filepath.Join(wsRoot, ".atlas", "config.json"))
 			switch providerName {
 			case "vercel":
-				if err := vercel.EnsureVercelAuth(ctx, store, cfg, deploy.OSCommandRunner{}); err != nil {
+				if err := vercel.EnsureVercelAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Vercel auth failed: %w", err)
 				}
 			case "render":
-				if err := render.EnsureRenderAuth(ctx, store, cfg, deploy.OSCommandRunner{}); err != nil {
+				if err := render.EnsureRenderAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Render auth failed: %w", err)
 				}
 			case "netlify":
-				if err := netlify.EnsureNetlifyAuth(ctx, store, cfg, deploy.OSCommandRunner{}); err != nil {
+				if err := netlify.EnsureNetlifyAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Netlify auth failed: %w", err)
 				}
 			case "railway":
-				if err := railway.EnsureRailwayAuth(ctx, store, cfg, deploy.OSCommandRunner{}); err != nil {
+				if err := railway.EnsureRailwayAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Railway auth failed: %w", err)
 				}
 			}

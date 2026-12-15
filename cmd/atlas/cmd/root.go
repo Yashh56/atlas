@@ -244,15 +244,7 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 
 	path = ws.Root
 
-	envFiles := []string{".env.production.local", ".env.local", ".env.production", ".env"}
-	for _, f := range envFiles {
-		_ = godotenv.Load(filepath.Join(ws.Root, f))
-	}
-	if ws.MonorepoRoot != "" && ws.MonorepoRoot != ws.Root {
-		for _, f := range envFiles {
-			_ = godotenv.Load(filepath.Join(ws.MonorepoRoot, f))
-		}
-	}
+	loadWorkspaceEnv(ws)
 
 	projectCfg, err := config.LoadProject(ws.Root)
 	if err != nil {
@@ -441,5 +433,20 @@ func hasRootAppFramework(root string, isMonorepoRoot bool) bool {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+func loadWorkspaceEnv(ws *workspace.Workspace) {
+	if ws == nil {
+		return
+	}
+	envFiles := []string{".env.production.local", ".env.local", ".env.production", ".env"}
+	for _, f := range envFiles {
+		_ = godotenv.Load(filepath.Join(ws.Root, f))
+	}
+	if ws.MonorepoRoot != "" && ws.MonorepoRoot != ws.Root {
+		for _, f := range envFiles {
+			_ = godotenv.Load(filepath.Join(ws.MonorepoRoot, f))
+		}
+	}
 }
 

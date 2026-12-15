@@ -122,3 +122,34 @@ func TestRollbackCmd_JSONModeWithYes_NoHealthyDeployment(t *testing.T) {
 		t.Errorf("unexpected summary error: %q", summary.Error)
 	}
 }
+
+func TestRollbackCmd_LoadsWorkspaceDotEnv(t *testing.T) {
+	wsRoot := t.TempDir()
+	const envKey = "ATLAS_TEST_ROLLBACK_DOTENV"
+	const envVal = "loaded_from_workspace_dotenv"
+
+	if err := os.WriteFile(filepath.Join(wsRoot, ".env"), []byte(envKey+"="+envVal+"\n"), 0o644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	_ = os.Unsetenv(envKey)
+	defer os.Unsetenv(envKey)
+
+	origJSON := jsonFlag
+	defer func() {
+		resetRollbackFlags()
+		jsonFlag = origJSON
+	}()
+	resetRollbackFlags()
+
+	_ = captureStdout(t, func() {
+		buf := new(bytes.Buffer)
+		rootCmd.SetOut(buf)
+		rootCmd.SetErr(buf)
+		rootCmd.SetArgs([]string{"rollback", wsRoot, "--provider", "vercel", "--yes", "--json"})
+		_ = rootCmd.Execute()
+	})
+
+	if got := os.Getenv(envKey); got != envVal {
+		t.Errorf("expected %s=%q from workspace .env, got %q", envKey, envVal, got)
+	}
+}

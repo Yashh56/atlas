@@ -7,11 +7,12 @@ import (
 )
 
 type DeployInput struct {
-	WorkspaceRoot string
-	SessionDir    string // directory of the current session state
-	Environment   string // "production" for now
-	OutputDir     string // manual output dir override from CLI
-	Token         string // resolved provider token, if any
+	WorkspaceRoot  string
+	SessionDir     string // directory of the current session state
+	Environment    string // "production" for now
+	OutputDir      string // manual output dir override from CLI
+	Token          string // resolved provider token, if any
+	ProgressWriter io.Writer
 }
 
 // Deployment holds the result of a successful deployment.
@@ -20,6 +21,7 @@ type Deployment struct {
 	Provider      string
 	ProviderRef   string // opaque reference used for rollback (e.g., deploy ID, commit SHA, or URL)
 	SiteID        string `json:"site_id,omitempty"`
+	ServiceID     string `json:"service_id,omitempty"`
 	DeployedAt    time.Time
 	WorkspaceRoot string
 }

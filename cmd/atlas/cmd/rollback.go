@@ -74,6 +74,8 @@ func runRollback(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("workspace path %q does not exist", targetPath)
 	}
 
+	loadWorkspaceEnv(ws)
+
 	projectCfg, err := config.LoadProject(ws.Root)
 	if err != nil {
 		return err

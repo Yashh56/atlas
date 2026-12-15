@@ -470,7 +470,7 @@ atlas rollback [path] [flags]
 
 | Flag | Description |
 |------|-------------|
-| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `render`, `railway`; optional if `atlas.yaml` or `.atlas/last_healthy.json` has a single provider) |
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `render`, `railway`). If omitted, `provider` from `atlas.yaml` takes precedence and requires a matching record in `.atlas/last_healthy.json`; single-record fallback from `.atlas/last_healthy.json` applies only when no provider is configured |
 | `--dir <path>` | Target subdirectory within a monorepo |
 | `--workspace <name>` | Target package name within a monorepo |
 | `--yes`, `-y` | Confirm rollback non-interactively (required when running in CI or with `--json`) |

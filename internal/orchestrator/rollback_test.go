@@ -165,6 +165,9 @@ func TestRollback_SucceedsWithYes(t *testing.T) {
 	if fp.lastDeployInput.SessionDir != sessDir {
 		t.Errorf("expected SessionDir %q, got %q", sessDir, fp.lastDeployInput.SessionDir)
 	}
+	if fp.lastDeployInput.ProgressWriter != io.Discard {
+		t.Errorf("expected ProgressWriter io.Discard in JSONMode, got %T", fp.lastDeployInput.ProgressWriter)
+	}
 	if !summary.Success || summary.Provider != "vercel" || summary.DeploymentURL != "https://app.vercel.app" || summary.ProviderRef != "dpl_good" {
 		t.Errorf("unexpected summary: %+v", summary)
 	}
@@ -301,6 +304,7 @@ func TestRenderProvider_Rollback_FallbackToWorkspaceProjectJSON(t *testing.T) {
 	err := p.Rollback(context.Background(), &deploy.Deployment{
 		Provider:    "render",
 		ProviderRef: "commit_abc",
+		ServiceID:   "srv_fallback_456",
 	}, deploy.DeployInput{
 		WorkspaceRoot: wsRoot,
 		SessionDir:    prunedSessDir,
