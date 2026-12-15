@@ -118,12 +118,25 @@ func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
 // LoadLastHealthy loads the last healthy deployment for provider from atlasDir/last_healthy.json.
 // If the file does not exist, it returns (nil, nil).
 func LoadLastHealthy(atlasDir, provider string) (*deploy.Deployment, error) {
-	var m map[string]*deploy.Deployment
-	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
+	m, err := ListLastHealthy(atlasDir)
+	if err != nil {
 		return nil, err
 	}
 	return m[provider], nil
+}
+
+// ListLastHealthy loads all recorded last healthy deployments from atlasDir/last_healthy.json.
+// If the file does not exist, it returns an empty map and nil error.
+func ListLastHealthy(atlasDir string) (map[string]*deploy.Deployment, error) {
+	var m map[string]*deploy.Deployment
+	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]*deploy.Deployment{}, nil
+		}
+		return nil, err
+	}
+	if m == nil {
+		return map[string]*deploy.Deployment{}, nil
+	}
+	return m, nil
 }

@@ -140,6 +140,14 @@ func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 	if proj.NetlifySiteID != nil {
 		siteID = *proj.NetlifySiteID
 	}
+	if siteID == "" && in.WorkspaceRoot != "" {
+		var wsProj struct {
+			NetlifySiteID *string `json:"netlify_site_id"`
+		}
+		if err := state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &wsProj); err == nil && wsProj.NetlifySiteID != nil {
+			siteID = *wsProj.NetlifySiteID
+		}
+	}
 	if siteID == "" {
 		return fmt.Errorf("netlify rollback: no netlify_site_id found in project.json")
 	}

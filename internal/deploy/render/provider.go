@@ -345,6 +345,14 @@ func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 	if proj.RenderServiceID != nil {
 		serviceID = *proj.RenderServiceID
 	}
+	if serviceID == "" && in.WorkspaceRoot != "" {
+		var wsProj struct {
+			RenderServiceID *string `json:"render_service_id"`
+		}
+		if err := state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &wsProj); err == nil && wsProj.RenderServiceID != nil {
+			serviceID = *wsProj.RenderServiceID
+		}
+	}
 	if serviceID == "" {
 		return fmt.Errorf("render rollback: no render_service_id found in project.json")
 	}
