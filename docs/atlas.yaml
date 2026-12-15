@@ -1,0 +1,9 @@
+provider: vercel
+action: deploy
+model: none
+build:
+  command: pnpm check && pnpm build
+health_check:
+  path: /
+  expected_status:
+    - 200

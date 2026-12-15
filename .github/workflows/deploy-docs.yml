@@ -1,0 +1,86 @@
+name: Deploy Docs
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  deploy-docs:
+    name: Deploy Docs on Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check if docs changed since previous release
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "docs_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PREV_TAG=$(git describe --tags --abbrev=0 --match "v*" HEAD^ 2>/dev/null || true)
+          if [ -z "$PREV_TAG" ]; then
+            echo "No previous v* tag found; deploying docs."
+            echo "docs_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git diff --quiet "$PREV_TAG" HEAD -- docs/; then
+            echo "No changes in docs/ since $PREV_TAG; skipping deploy."
+            echo "docs_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Detected changes in docs/ since $PREV_TAG."
+            echo "docs_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up pnpm
+        if: steps.changes.outputs.docs_changed == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        if: steps.changes.outputs.docs_changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+          cache-dependency-path: docs/pnpm-lock.yaml
+
+      - name: Set up Go
+        if: steps.changes.outputs.docs_changed == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install dependencies & CLI tools
+        if: steps.changes.outputs.docs_changed == 'true'
+        run: |
+          pnpm --dir docs install --frozen-lockfile
+          npm install -g vercel
+          go build -o /usr/local/bin/atlas ./cmd/atlas
+
+      - name: Restore Atlas rollback state
+        if: steps.changes.outputs.docs_changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: docs/.atlas/last_healthy.json
+          key: atlas-docs-last-healthy-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            atlas-docs-last-healthy-
+
+      - name: Deploy docs with Atlas
+        if: steps.changes.outputs.docs_changed == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: atlas . --dir docs --yes --auto-rollback-on-unhealthy

@@ -12,5 +12,8 @@
       "source": "/install.ps1",
       "destination": "https://raw.githubusercontent.com/Yashh56/atlas/master/install.ps1"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": false
+  }
 }
