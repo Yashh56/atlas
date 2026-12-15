@@ -219,7 +219,7 @@ func TestRenderProvider_Rollback_ServiceIDValidation(t *testing.T) {
 
 	p := &render.RenderProvider{}
 
-	// Empty ServiceID
+	// Legacy record missing both ServiceID and URL
 	err := p.Rollback(context.Background(), &deploy.Deployment{
 		Provider:    "render",
 		ProviderRef: "commit-1",
@@ -228,8 +228,56 @@ func TestRenderProvider_Rollback_ServiceIDValidation(t *testing.T) {
 		SessionDir:    atlasDir,
 		Token:         "tok",
 	})
-	if err == nil || !strings.Contains(err.Error(), "missing ServiceID") {
-		t.Fatalf("expected missing ServiceID error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "missing both ServiceID and URL") {
+		t.Fatalf("expected missing ServiceID and URL error, got: %v", err)
+	}
+
+	// Legacy record with URL that does not match service details
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-expected":
+			_, _ = w.Write([]byte(`{"serviceDetails":{"url":"https://actual-app.onrender.com"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/services/srv-expected/deploys":
+			_, _ = w.Write([]byte(`{"id":"dep-legacy-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-expected/deploys/dep-legacy-1":
+			_, _ = w.Write([]byte(`{"status":"live"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pLegacy := &render.RenderProvider{
+		BaseURL:      srv.URL,
+		TickInterval: 5 * time.Millisecond,
+	}
+	err = pLegacy.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-1",
+		URL:         "https://other-app.onrender.com",
+	}, deploy.DeployInput{
+		WorkspaceRoot: wsRoot,
+		SessionDir:    atlasDir,
+		Token:         "tok",
+	})
+	if err == nil || !strings.Contains(err.Error(), "could not be verified against service") {
+		t.Fatalf("expected legacy URL verification error, got: %v", err)
+	}
+
+	// Legacy record with matching URL succeeds
+	err = pLegacy.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-1",
+		URL:         "https://actual-app.onrender.com/",
+	}, deploy.DeployInput{
+		WorkspaceRoot:  wsRoot,
+		SessionDir:     atlasDir,
+		Token:          "tok",
+		ProgressWriter: io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("expected legacy record with matching URL to succeed, got: %v", err)
 	}
 
 	// Mismatched ServiceID

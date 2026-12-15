@@ -242,21 +242,25 @@ func resolveRollbackProvider(
 				authIn = strings.NewReader("")
 			}
 			cfg, _ := config.Load(filepath.Join(wsRoot, ".atlas", "config.json"))
+			var runner deploy.CommandRunner = deploy.OSCommandRunner{}
+			if !opts.IsInteractive || opts.JSONMode {
+				runner = nonInteractiveAuthRunner{CommandRunner: runner}
+			}
 			switch providerName {
 			case "vercel":
-				if err := vercel.EnsureVercelAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
+				if err := vercel.EnsureVercelAuthFull(ctx, store, cfg, runner, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Vercel auth failed: %w", err)
 				}
 			case "render":
-				if err := render.EnsureRenderAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
+				if err := render.EnsureRenderAuthFull(ctx, store, cfg, runner, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Render auth failed: %w", err)
 				}
 			case "netlify":
-				if err := netlify.EnsureNetlifyAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
+				if err := netlify.EnsureNetlifyAuthFull(ctx, store, cfg, runner, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Netlify auth failed: %w", err)
 				}
 			case "railway":
-				if err := railway.EnsureRailwayAuthFull(ctx, store, cfg, deploy.OSCommandRunner{}, authIn, authOut); err != nil {
+				if err := railway.EnsureRailwayAuthFull(ctx, store, cfg, runner, authIn, authOut); err != nil {
 					return nil, "", fmt.Errorf("Railway auth failed: %w", err)
 				}
 			}
@@ -269,4 +273,12 @@ func resolveRollbackProvider(
 		return nil, "", fmt.Errorf("orchestrator: provider %q not supported", providerName)
 	}
 	return provider, token, nil
+}
+
+type nonInteractiveAuthRunner struct {
+	deploy.CommandRunner
+}
+
+func (r nonInteractiveAuthRunner) RunInteractive(_ context.Context, _ string, name string, args ...string) error {
+	return fmt.Errorf("interactive login (%s %s) is disabled in non-interactive/JSON mode; provide a provider token or log in first", name, strings.Join(args, " "))
 }

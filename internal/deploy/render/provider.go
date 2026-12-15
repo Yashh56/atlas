@@ -362,16 +362,24 @@ func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 	if serviceID == "" {
 		return fmt.Errorf("render rollback: no render_service_id found in project.json")
 	}
-	if to.ServiceID == "" {
-		return fmt.Errorf("render rollback: missing ServiceID on target deployment")
-	}
-	if to.ServiceID != serviceID {
-		return fmt.Errorf("render rollback: deployment service %q does not match resolved service %q", to.ServiceID, serviceID)
-	}
 
 	token := in.Token
 	if token == "" {
 		return fmt.Errorf("render rollback: unauthorized. No token provided")
+	}
+
+	if to.ServiceID != "" {
+		if to.ServiceID != serviceID {
+			return fmt.Errorf("render rollback: deployment service %q does not match resolved service %q", to.ServiceID, serviceID)
+		}
+	} else {
+		if to.URL == "" {
+			return fmt.Errorf("render rollback: legacy deployment record is missing both ServiceID and URL")
+		}
+		fetched, fetchErr := r.fetchServiceURL(ctx, serviceID, token, to.ProviderRef)
+		if fetchErr != nil || fetched == nil || strings.TrimRight(fetched.URL, "/") != strings.TrimRight(to.URL, "/") {
+			return fmt.Errorf("render rollback: legacy deployment URL %q could not be verified against service %q", to.URL, serviceID)
+		}
 	}
 
 	if to.ProviderRef == "" {
