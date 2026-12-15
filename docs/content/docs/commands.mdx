@@ -458,6 +458,37 @@ atlas logs [path] [flags]
 
 ---
 
+## `atlas rollback`
+
+Roll back a live deployment to the last healthy deployment recorded in `.atlas/last_healthy.json`, and verify health afterward.
+
+```bash
+atlas rollback [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `render`, `railway`; optional if `atlas.yaml` or `.atlas/last_healthy.json` has a single provider) |
+| `--dir <path>` | Target subdirectory within a monorepo |
+| `--workspace <name>` | Target package name within a monorepo |
+| `--yes`, `-y` | Confirm rollback non-interactively (required when running in CI or with `--json`) |
+| `--health-path <path>` | Custom post-rollback HTTP health check path |
+| `--health-status <codes>` | Expected HTTP status code(s) for post-rollback health check |
+| `--health-timeout <dur>` | Per-request timeout for post-rollback health check |
+| `--json` | Emit machine-readable `RollbackSummary` JSON |
+
+```bash
+# Interactive confirmation
+$ atlas rollback ./apps/web --provider vercel
+
+# Non-interactive CI rollback
+$ atlas rollback . --provider railway --yes --json
+```
+
+---
+
 ## `atlas debug run-command`
 
 Run an arbitrary shell command in a workspace and show output. Useful for debugging build detection.
