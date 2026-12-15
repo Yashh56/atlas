@@ -140,6 +140,14 @@ func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 	if proj.NetlifySiteID != nil {
 		siteID = *proj.NetlifySiteID
 	}
+	if siteID == "" && in.WorkspaceRoot != "" {
+		var wsProj struct {
+			NetlifySiteID *string `json:"netlify_site_id"`
+		}
+		if err := state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &wsProj); err == nil && wsProj.NetlifySiteID != nil {
+			siteID = *wsProj.NetlifySiteID
+		}
+	}
 	if siteID == "" {
 		return fmt.Errorf("netlify rollback: no netlify_site_id found in project.json")
 	}
@@ -149,7 +157,12 @@ func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 
 	token := in.Token
 	if token == "" {
-		return fmt.Errorf("netlify rollback: no auth token provided")
+		payload := fmt.Sprintf(`{"site_id":%q,"deploy_id":%q}`, siteID, to.ProviderRef)
+		outStr, err := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", "api", "restoreSiteDeploy", "--data", payload)
+		if err != nil {
+			return fmt.Errorf("netlify rollback: cli restoreSiteDeploy failed: %w (output: %s)", err, outStr)
+		}
+		return nil
 	}
 
 	url := fmt.Sprintf("https://api.netlify.com/api/v1/sites/%s/deploys/%s/restore", siteID, to.ProviderRef)

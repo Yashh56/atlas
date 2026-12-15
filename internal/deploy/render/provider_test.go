@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +134,9 @@ func TestRenderProvider_Deploy(t *testing.T) {
 	if dep.Provider != "render" {
 		t.Errorf("Expected provider 'render', got %q", dep.Provider)
 	}
+	if dep.ServiceID != "srv-123" {
+		t.Errorf("Expected ServiceID 'srv-123', got %q", dep.ServiceID)
+	}
 }
 
 func TestRenderProvider_Logs(t *testing.T) {
@@ -197,5 +202,164 @@ func TestRenderProvider_Logs(t *testing.T) {
 
 	if logReqCount != 2 {
 		t.Errorf("expected 2 log requests (pagination), got %d", logReqCount)
+	}
+}
+
+func TestRenderProvider_Rollback_ServiceIDValidation(t *testing.T) {
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+	if err := os.MkdirAll(atlasDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := state.SaveJSON(atlasDir, "project.json", map[string]string{
+		"render_service_id": "srv-expected",
+	}); err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+
+	p := &render.RenderProvider{}
+
+	// Legacy record missing both ServiceID and URL
+	err := p.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-1",
+	}, deploy.DeployInput{
+		WorkspaceRoot: wsRoot,
+		SessionDir:    atlasDir,
+		Token:         "tok",
+	})
+	if err == nil || !strings.Contains(err.Error(), "missing both ServiceID and URL") {
+		t.Fatalf("expected missing ServiceID and URL error, got: %v", err)
+	}
+
+	// Legacy record with URL that does not match service details
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-expected":
+			_, _ = w.Write([]byte(`{"serviceDetails":{"url":"https://actual-app.onrender.com"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/services/srv-expected/deploys":
+			_, _ = w.Write([]byte(`{"id":"dep-legacy-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-expected/deploys/dep-legacy-1":
+			_, _ = w.Write([]byte(`{"status":"live"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pLegacy := &render.RenderProvider{
+		BaseURL:      srv.URL,
+		TickInterval: 5 * time.Millisecond,
+	}
+	err = pLegacy.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-1",
+		URL:         "https://other-app.onrender.com",
+	}, deploy.DeployInput{
+		WorkspaceRoot: wsRoot,
+		SessionDir:    atlasDir,
+		Token:         "tok",
+	})
+	if err == nil || !strings.Contains(err.Error(), "could not be verified against service") {
+		t.Fatalf("expected legacy URL verification error, got: %v", err)
+	}
+
+	// Legacy record with matching URL succeeds
+	err = pLegacy.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-1",
+		URL:         "https://actual-app.onrender.com/",
+	}, deploy.DeployInput{
+		WorkspaceRoot:  wsRoot,
+		SessionDir:     atlasDir,
+		Token:          "tok",
+		ProgressWriter: io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("expected legacy record with matching URL to succeed, got: %v", err)
+	}
+
+	// Mismatched ServiceID
+	err = p.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-1",
+		ServiceID:   "srv-other",
+	}, deploy.DeployInput{
+		WorkspaceRoot: wsRoot,
+		SessionDir:    atlasDir,
+		Token:         "tok",
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not match resolved service") {
+		t.Fatalf("expected mismatched ServiceID error, got: %v", err)
+	}
+}
+
+func TestRenderProvider_Rollback_SuccessAndProgressWriter(t *testing.T) {
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+	if err := os.MkdirAll(atlasDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := state.SaveJSON(atlasDir, "project.json", map[string]string{
+		"render_service_id": "srv-123",
+	}); err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+
+	statusCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/services/srv-123/deploys":
+			_, _ = w.Write([]byte(`{"id":"dep-rb-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-123/deploys/dep-rb-1":
+			statusCalls++
+			if statusCalls == 1 {
+				_, _ = w.Write([]byte(`{"status":"build_in_progress"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"live"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := &render.RenderProvider{
+		BaseURL:      srv.URL,
+		TickInterval: 5 * time.Millisecond,
+	}
+
+	oldStdout := os.Stdout
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = wPipe
+	defer func() { os.Stdout = oldStdout }()
+
+	rbErr := p.Rollback(context.Background(), &deploy.Deployment{
+		Provider:    "render",
+		ProviderRef: "commit-abc",
+		ServiceID:   "srv-123",
+	}, deploy.DeployInput{
+		WorkspaceRoot:  wsRoot,
+		SessionDir:     atlasDir,
+		Token:          "tok",
+		ProgressWriter: io.Discard,
+	})
+
+	_ = wPipe.Close()
+	os.Stdout = oldStdout
+	var stdoutBuf bytes.Buffer
+	_, _ = stdoutBuf.ReadFrom(rPipe)
+	_ = rPipe.Close()
+
+	if rbErr != nil {
+		t.Fatalf("Rollback failed: %v", rbErr)
+	}
+	if stdoutBuf.Len() != 0 {
+		t.Errorf("expected nothing written to os.Stdout when ProgressWriter is io.Discard, got %q", stdoutBuf.String())
 	}
 }

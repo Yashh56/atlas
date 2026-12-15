@@ -84,6 +84,7 @@ Atlas will interactively ask you to choose a provider (e.g., Vercel), authentica
 | `atlas audit <path>`                             | Audit `.env` and code env vars    |
 | `atlas doctor`                                   | Run system & credential checks    |
 | `atlas logs <path>`                              | View build or deployment logs     |
+| `atlas rollback <path>`                          | Roll back to last healthy deploy  |
 
 *For a full breakdown of the architecture, see our [Documentation](docs/content/docs/architecture.mdx).*
 

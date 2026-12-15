@@ -111,6 +111,47 @@ func TestNetlifyProvider_Rollback_RejectsMismatchedSiteID(t *testing.T) {
 	}
 }
 
+func TestNetlifyProvider_Rollback_CLISessionFallback(t *testing.T) {
+	sessDir := t.TempDir()
+	wsDir := t.TempDir()
+	_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+		"netlify_site_id": "site-123",
+	})
+
+	var gotDir, gotName string
+	var gotArgs []string
+	runner := &fakeRunnerDynamic{
+		runFn: func(dir string, name string, args ...string) (string, error) {
+			gotDir = dir
+			gotName = name
+			gotArgs = args
+			return `{}`, nil
+		},
+	}
+
+	provider := &NetlifyProvider{Runner: runner}
+	err := provider.Rollback(context.Background(), &deploy.Deployment{
+		URL:         "https://old.netlify.app",
+		Provider:    "netlify",
+		ProviderRef: "dep-456",
+		SiteID:      "site-123",
+	}, deploy.DeployInput{
+		WorkspaceRoot: wsDir,
+		SessionDir:    sessDir,
+		Token:         "",
+	})
+	if err != nil {
+		t.Fatalf("expected CLI fallback to succeed, got: %v", err)
+	}
+	if gotDir != wsDir || gotName != "netlify" {
+		t.Fatalf("unexpected runner call dir=%q name=%q", gotDir, gotName)
+	}
+	wantArgs := []string{"api", "restoreSiteDeploy", "--data", `{"site_id":"site-123","deploy_id":"dep-456"}`}
+	if strings.Join(gotArgs, "|") != strings.Join(wantArgs, "|") {
+		t.Errorf("unexpected args: got %v, want %v", gotArgs, wantArgs)
+	}
+}
+
 func ptr(s string) *string {
 	return &s
 }

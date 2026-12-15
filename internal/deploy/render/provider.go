@@ -202,6 +202,11 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 		return nil, fmt.Errorf("render deploy: no deploy ID returned")
 	}
 
+	progressOut := in.ProgressWriter
+	if progressOut == nil {
+		progressOut = os.Stdout
+	}
+
 	// 2. Poll for status
 	timeout := time.After(5 * time.Minute)
 	interval := r.TickInterval
@@ -250,14 +255,14 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 
 			switch statusResult.Status {
 			case "live":
-				fmt.Println() // Complete the line of dots
+				fmt.Fprintln(progressOut) // Complete the line of dots
 				return r.fetchServiceURL(ctx, serviceID, token, commitSHA)
 			case "build_failed", "update_failed", "canceled", "deactivated":
-				fmt.Println() // Complete the line of dots
+				fmt.Fprintln(progressOut) // Complete the line of dots
 				return nil, fmt.Errorf("render deploy: deploy failed with status %q", statusResult.Status)
 			default:
 				// Print visual feedback while polling
-				fmt.Print(".")
+				fmt.Fprint(progressOut, ".")
 			}
 		}
 	}
@@ -327,6 +332,7 @@ func (r *RenderProvider) fetchServiceURL(ctx context.Context, serviceID, token, 
 		URL:         url,
 		Provider:    "render",
 		ProviderRef: commitSHA, // Guaranteed to be set by pre-deploy checks
+		ServiceID:   serviceID,
 		DeployedAt:  time.Now().UTC(),
 	}, nil
 }
@@ -345,6 +351,14 @@ func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 	if proj.RenderServiceID != nil {
 		serviceID = *proj.RenderServiceID
 	}
+	if serviceID == "" && in.WorkspaceRoot != "" {
+		var wsProj struct {
+			RenderServiceID *string `json:"render_service_id"`
+		}
+		if err := state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &wsProj); err == nil && wsProj.RenderServiceID != nil {
+			serviceID = *wsProj.RenderServiceID
+		}
+	}
 	if serviceID == "" {
 		return fmt.Errorf("render rollback: no render_service_id found in project.json")
 	}
@@ -352,6 +366,20 @@ func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 	token := in.Token
 	if token == "" {
 		return fmt.Errorf("render rollback: unauthorized. No token provided")
+	}
+
+	if to.ServiceID != "" {
+		if to.ServiceID != serviceID {
+			return fmt.Errorf("render rollback: deployment service %q does not match resolved service %q", to.ServiceID, serviceID)
+		}
+	} else {
+		if to.URL == "" {
+			return fmt.Errorf("render rollback: legacy deployment record is missing both ServiceID and URL")
+		}
+		fetched, fetchErr := r.fetchServiceURL(ctx, serviceID, token, to.ProviderRef)
+		if fetchErr != nil || fetched == nil || strings.TrimRight(fetched.URL, "/") != strings.TrimRight(to.URL, "/") {
+			return fmt.Errorf("render rollback: legacy deployment URL %q could not be verified against service %q", to.URL, serviceID)
+		}
 	}
 
 	if to.ProviderRef == "" {
@@ -401,6 +429,11 @@ func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 		return fmt.Errorf("render rollback: no deploy ID returned")
 	}
 
+	progressOut := in.ProgressWriter
+	if progressOut == nil {
+		progressOut = os.Stdout
+	}
+
 	// Poll for status
 	timeout := time.After(5 * time.Minute)
 	interval := r.TickInterval
@@ -445,13 +478,13 @@ func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 
 			switch statusResult.Status {
 			case "live":
-				fmt.Println() // visual formatting
+				fmt.Fprintln(progressOut) // visual formatting
 				return nil
 			case "build_failed", "update_failed", "canceled", "deactivated":
-				fmt.Println() // visual formatting
+				fmt.Fprintln(progressOut) // visual formatting
 				return fmt.Errorf("render rollback: deploy failed with status %q", statusResult.Status)
 			default:
-				fmt.Print(".") // visual feedback
+				fmt.Fprint(progressOut, ".") // visual feedback
 			}
 		}
 	}
