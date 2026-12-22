@@ -31,6 +31,7 @@ var (
 	workspaceFlag      string
 	strictEnvFlag      bool
 	deployModel        string
+	agentFlag          string
 	deployAction       string
 	deployProvider     string
 	deployAllowDirty   bool
@@ -111,6 +112,7 @@ func init() {
 	rootCmd.Flags().StringVar(&workspaceFlag, "workspace", "", "target package name within a monorepo (e.g. web or @myorg/web)")
 	rootCmd.Flags().BoolVar(&strictEnvFlag, "strict-env", false, "abort deployment if any required environment variables are missing from local environment or .env files")
 	rootCmd.Flags().StringVar(&deployModel, "model", "", "LLM provider to use (anthropic, openai, etc.)")
+	rootCmd.Flags().StringVar(&agentFlag, "agent", "", "external coding-agent CLI for FixCode: claude, codex, agy")
 	rootCmd.Flags().StringVar(&deployAction, "action", "", "action mode: build, test, deploy, test-and-deploy")
 	rootCmd.Flags().StringVar(&deployProvider, "provider", "", "deployment provider (vercel, render, netlify)")
 	rootCmd.Flags().BoolVar(&deployAllowDirty, "allow-dirty", false, "skip the dirty working-tree check and proceed even with uncommitted changes")
@@ -252,7 +254,11 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	}
 	buildCommand, testCommand := applyProjectConfig(cmd, projectCfg)
 
-	needsWizard := isInteractive && (deployModel == "" || deployAction == "" || (actionNeedsProvider(orchestrator.Action(deployAction)) && deployProvider == ""))
+	if agentFlag != "" && deployModel != "" && !strings.EqualFold(deployModel, "none") {
+		return fmt.Errorf("cannot combine --agent and --model")
+	}
+
+	needsWizard := isInteractive && ((deployModel == "" && agentFlag == "") || deployAction == "" || (actionNeedsProvider(orchestrator.Action(deployAction)) && deployProvider == ""))
 
 	if needsWizard {
 		m, a, p, err := RunWizard(deployModel, orchestrator.Action(deployAction), deployProvider)
@@ -304,6 +310,7 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	opts := orchestrator.RunOptions{
 		AllowDirty:     deployAllowDirty,
 		ModelOverride:  deployModel,
+		AgentOverride:  agentFlag,
 		Action:         orchestrator.Action(deployAction),
 		IsInteractive:  isInteractive,
 		NonInteractive: nonInteractiveFlag || jsonFlag,
@@ -334,6 +341,9 @@ func applyProjectConfig(cmd *cobra.Command, projectCfg *config.ProjectConfig) (b
 	}
 	if !cmd.Flags().Changed("model") && projectCfg.Model != "" {
 		deployModel = projectCfg.Model
+	}
+	if !cmd.Flags().Changed("agent") && projectCfg.Agent != "" {
+		agentFlag = projectCfg.Agent
 	}
 	if !cmd.Flags().Changed("allow-dirty") && projectCfg.AllowDirty != nil {
 		deployAllowDirty = *projectCfg.AllowDirty

@@ -335,3 +335,38 @@ func TestRunPipeline_KeylessNonInteractiveAllowed(t *testing.T) {
 	}
 }
 
+func TestAgentAndModelConflict(t *testing.T) {
+	origModel := deployModel
+	origAgent := agentFlag
+	origAction := deployAction
+	origPath := pathFlag
+	origNonInteractive := nonInteractiveFlag
+	defer func() {
+		deployModel = origModel
+		agentFlag = origAgent
+		deployAction = origAction
+		pathFlag = origPath
+		nonInteractiveFlag = origNonInteractive
+	}()
+
+	tempDir := t.TempDir()
+	deployModel = ""
+	agentFlag = ""
+	deployAction = ""
+	pathFlag = ""
+	nonInteractiveFlag = false
+
+	cmd := rootCmd
+	cmd.SetArgs([]string{"--path", tempDir, "--agent", "claude", "--model", "openai", "--action", "build", "--yes"})
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error when combining --agent and --model, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot combine --agent and --model") {
+		t.Fatalf("expected error containing 'cannot combine --agent and --model', got: %v", err)
+	}
+}
+

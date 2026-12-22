@@ -57,6 +57,7 @@ func (a Action) IsDeploy() bool {
 type RunOptions struct {
 	AllowDirty     bool
 	ModelOverride  string
+	AgentOverride  string
 	Action         Action
 	IsInteractive  bool
 	NonInteractive bool
@@ -280,7 +281,20 @@ func executeSetup(ctx context.Context, workspacePath, providerName string, opts 
 		fmt.Printf("%s Could not open credential store: %v — continuing without it\n\n", styleWarn, storeErr)
 	}
 
-	if strings.EqualFold(opts.ModelOverride, "none") {
+	if opts.AgentOverride != "" {
+		if opts.ModelOverride != "" && !strings.EqualFold(opts.ModelOverride, "none") {
+			err = fmt.Errorf("cannot combine --agent and --model")
+			return
+		}
+		llmModel, err = llm.ResolveCLIAgent(opts.AgentOverride, ws.Root)
+		if err != nil {
+			err = fmt.Errorf("orchestrator: resolving CLI agent: %w", err)
+			return
+		}
+		if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		}
+	} else if strings.EqualFold(opts.ModelOverride, "none") {
 		llmModel = nil
 		if !opts.JSONMode {
 			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", "none (AI self-healing disabled)"))
@@ -961,10 +975,15 @@ func executeBuildLoop(
 			planner.CurrentStep = "fix_code"
 			_ = SavePlanner(sessDir, planner)
 
+			fixProviderName := providerName
+			if opts.AgentOverride != "" {
+				fixProviderName = "cli:" + strings.ToLower(strings.TrimSpace(opts.AgentOverride))
+			}
+
 			fixTool := tools.FixCode{
 				WorkspaceRoot:    ws.Root,
 				Model:            llmModel,
-				ProviderName:     providerName,
+				ProviderName:     fixProviderName,
 				SessionDir:       sessDir,
 				LastPatchError:   lastPatchError,
 				ForceIncludeFile: forceIncludeFile,
