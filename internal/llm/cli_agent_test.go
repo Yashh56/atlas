@@ -1,0 +1,282 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zendev-sh/goai/provider"
+)
+
+type fakeAgentRunner struct {
+	stdout string
+	stderr string
+	err    error
+
+	gotDir   string
+	gotEnv   []string
+	gotStdin string
+	gotName  string
+	gotArgs  []string
+}
+
+func (f *fakeAgentRunner) Run(_ context.Context, dir string, env []string, stdin string, name string, args ...string) (string, string, error) {
+	f.gotDir = dir
+	f.gotEnv = env
+	f.gotStdin = stdin
+	f.gotName = name
+	f.gotArgs = args
+	return f.stdout, f.stderr, f.err
+}
+
+func testGenerateParams() provider.GenerateParams {
+	return provider.GenerateParams{
+		System: "system instructions",
+		Messages: []provider.Message{
+			{
+				Role: provider.RoleUser,
+				Content: []provider.Part{
+					{Type: provider.PartText, Text: "fix the build error"},
+				},
+			},
+		},
+	}
+}
+
+func TestIsCLIAgentName(t *testing.T) {
+	for _, name := range []string{"claude", "CLAUDE", " codex ", "Agy"} {
+		if !IsCLIAgentName(name) {
+			t.Errorf("IsCLIAgentName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "openai", "gemini", "unknown"} {
+		if IsCLIAgentName(name) {
+			t.Errorf("IsCLIAgentName(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestCLIAgentModel_Claude(t *testing.T) {
+	runner := &fakeAgentRunner{
+		stdout: `{"result":"{\"file\":\"main.go\",\"old_str\":\"a\",\"new_str\":\"b\"}","usage":{"input_tokens":12,"output_tokens":8}}`,
+	}
+	m := &CLIAgentModel{
+		AgentName:     "claude",
+		WorkspaceRoot: "/repo",
+		BinaryPath:    "/usr/bin/claude",
+		Timeout:       30 * time.Second,
+		Runner:        runner,
+	}
+
+	if got := m.ModelID(); got != "cli:claude" {
+		t.Fatalf("ModelID() = %q, want %q", got, "cli:claude")
+	}
+
+	res, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Text != `{"file":"main.go","old_str":"a","new_str":"b"}` {
+		t.Errorf("Text = %q", res.Text)
+	}
+	if res.Usage.InputTokens != 12 || res.Usage.OutputTokens != 8 || res.Usage.TotalTokens != 20 {
+		t.Errorf("Usage = %+v, want in=12 out=8 total=20", res.Usage)
+	}
+	if res.FinishReason != provider.FinishStop {
+		t.Errorf("FinishReason = %q, want %q", res.FinishReason, provider.FinishStop)
+	}
+
+	foundEnv := false
+	for _, e := range runner.gotEnv {
+		if e == "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" {
+			foundEnv = true
+			break
+		}
+	}
+	if !foundEnv {
+		t.Errorf("expected CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 in env, got %v", runner.gotEnv)
+	}
+	if !strings.Contains(runner.gotStdin, "system instructions") || !strings.Contains(runner.gotStdin, "fix the build error") {
+		t.Errorf("unexpected stdin: %q", runner.gotStdin)
+	}
+	wantArgs := []string{"-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence", "--strict-mcp-config"}
+	if strings.Join(runner.gotArgs, " ") != strings.Join(wantArgs, " ") {
+		t.Errorf("args = %v, want %v", runner.gotArgs, wantArgs)
+	}
+}
+
+func TestCLIAgentModel_ClaudeFallbackRawStdout(t *testing.T) {
+	runner := &fakeAgentRunner{
+		stdout: "  plain text response  \n",
+	}
+	m := &CLIAgentModel{
+		AgentName: "claude",
+		Runner:    runner,
+	}
+	res, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Text != "plain text response" {
+		t.Errorf("Text = %q, want %q", res.Text, "plain text response")
+	}
+}
+
+func TestCLIAgentModel_Codex(t *testing.T) {
+	runner := &fakeAgentRunner{
+		stdout: strings.Join([]string{
+			`{"type":"item.completed","item":{"type":"agent_message","text":"first draft"}}`,
+			`{"type":"item.completed","item":{"type":"tool_call","text":"ignored"}}`,
+			`{"type":"item.completed","item":{"type":"agent_message","text":"final answer"}}`,
+			`{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":10}}`,
+		}, "\n"),
+	}
+	m := &CLIAgentModel{
+		AgentName:     "codex",
+		WorkspaceRoot: "/repo",
+		BinaryPath:    "/usr/bin/codex",
+		Runner:        runner,
+	}
+
+	res, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Text != "final answer" {
+		t.Errorf("Text = %q, want %q", res.Text, "final answer")
+	}
+	if res.Usage.InputTokens != 50 || res.Usage.OutputTokens != 10 || res.Usage.TotalTokens != 60 {
+		t.Errorf("Usage = %+v, want in=50 out=10 total=60", res.Usage)
+	}
+	wantArgs := []string{"exec", "--json", "--cd", "/repo", "--skip-git-repo-check", "-s", "read-only", "-c", `approval_policy="never"`, "-"}
+	if strings.Join(runner.gotArgs, " ") != strings.Join(wantArgs, " ") {
+		t.Errorf("args = %v, want %v", runner.gotArgs, wantArgs)
+	}
+}
+
+func TestCLIAgentModel_AgyStreamAndFallback(t *testing.T) {
+	t.Run("streams text_delta", func(t *testing.T) {
+		runner := &fakeAgentRunner{
+			stdout: strings.Join([]string{
+				`{"step_update":{"step_type":"agent_response","text_delta":"hello "}}`,
+				`{"step_update":{"step_type":"thinking","text_delta":"ignore"}}`,
+				`{"step_update":{"step_type":"agent_response","text_delta":"world"}}`,
+				`{"result":{"status":"SUCCESS","response":"fallback","usage":{"input_tokens":7,"output_tokens":3}}}`,
+			}, "\n"),
+		}
+		m := &CLIAgentModel{
+			AgentName: "agy",
+			Timeout:   45 * time.Second,
+			Runner:    runner,
+		}
+
+		res, err := m.DoGenerate(context.Background(), testGenerateParams())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Text != "hello world" {
+			t.Errorf("Text = %q, want %q", res.Text, "hello world")
+		}
+		if res.Usage.InputTokens != 7 || res.Usage.OutputTokens != 3 || res.Usage.TotalTokens != 10 {
+			t.Errorf("Usage = %+v, want in=7 out=3 total=10", res.Usage)
+		}
+
+		if !strings.HasSuffix(runner.gotStdin, "\n") {
+			t.Fatalf("expected agy stdin to end with newline, got %q", runner.gotStdin)
+		}
+		var payload struct {
+			Event   string `json:"event"`
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(runner.gotStdin)), &payload); err != nil {
+			t.Fatalf("expected valid NDJSON stdin for agy: %v", err)
+		}
+		if payload.Event != "user" || !strings.Contains(payload.Message.Content, "fix the build error") {
+			t.Errorf("unexpected agy stdin payload: %+v", payload)
+		}
+
+		wantArgs := []string{"--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands", "--print-timeout", "45s", "--input-format", "stream-json"}
+		if strings.Join(runner.gotArgs, " ") != strings.Join(wantArgs, " ") {
+			t.Errorf("args = %v, want %v", runner.gotArgs, wantArgs)
+		}
+	})
+
+	t.Run("falls back to result.response", func(t *testing.T) {
+		runner := &fakeAgentRunner{
+			stdout: `{"result":{"status":"SUCCESS","response":"only result response"}}`,
+		}
+		m := &CLIAgentModel{AgentName: "agy", Runner: runner}
+		res, err := m.DoGenerate(context.Background(), testGenerateParams())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Text != "only result response" {
+			t.Errorf("Text = %q, want %q", res.Text, "only result response")
+		}
+	})
+
+	t.Run("non-SUCCESS status fails even on exit code 0", func(t *testing.T) {
+		runner := &fakeAgentRunner{
+			stdout: `{"result":{"status":"ERROR","response":"boom"}}`,
+			err:    nil,
+		}
+		m := &CLIAgentModel{AgentName: "agy", Runner: runner}
+		_, err := m.DoGenerate(context.Background(), testGenerateParams())
+		if err == nil {
+			t.Fatal("expected error for non-SUCCESS agy status, got nil")
+		}
+		if !strings.Contains(err.Error(), "ERROR") {
+			t.Errorf("expected error mentioning status ERROR, got %v", err)
+		}
+	})
+}
+
+func TestCLIAgentModel_StderrTailCappedAt64KB(t *testing.T) {
+	prefix := strings.Repeat("A", 1024)
+	body := strings.Repeat("B", maxStderrBytes-10)
+	tail := "TAIL_ERROR"
+	hugeStderr := prefix + body + tail
+
+	runner := &fakeAgentRunner{
+		stderr: hugeStderr,
+		err:    errors.New("exit status 1"),
+	}
+	m := &CLIAgentModel{
+		AgentName: "claude",
+		Runner:    runner,
+	}
+
+	_, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	errMsg := err.Error()
+	if !strings.HasSuffix(errMsg, tail) {
+		t.Errorf("expected error to end with %q", tail)
+	}
+	if strings.Contains(errMsg, prefix) {
+		t.Errorf("expected leading bytes to be trimmed by 64KB cap")
+	}
+
+	// Also verify tailBuffer directly.
+	tb := &tailBuffer{limit: maxStderrBytes}
+	_, _ = tb.Write([]byte(hugeStderr))
+	if len(tb.String()) != maxStderrBytes {
+		t.Errorf("tailBuffer length = %d, want %d", len(tb.String()), maxStderrBytes)
+	}
+	if !strings.HasSuffix(tb.String(), tail) {
+		t.Errorf("tailBuffer did not retain tail %q", tail)
+	}
+}
+
+func TestCLIAgentModel_DoStreamUnsupported(t *testing.T) {
+	m := &CLIAgentModel{AgentName: "claude"}
+	if _, err := m.DoStream(context.Background(), testGenerateParams()); err == nil {
+		t.Fatal("expected error from DoStream, got nil")
+	}
+}
