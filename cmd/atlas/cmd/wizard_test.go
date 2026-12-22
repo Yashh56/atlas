@@ -125,3 +125,18 @@ func TestWizard_ModelNoneInListAndSelectAdvancesWithoutPrompt(t *testing.T) {
 		t.Errorf("expected advanceStepMsg from cmd()")
 	}
 }
+
+func TestWizard_CLIAgentsInModelList(t *testing.T) {
+	l := createModelList(nil)
+	found := map[string]bool{}
+	for _, it := range l.Items() {
+		if i, ok := it.(item); ok {
+			found[i.title] = true
+		}
+	}
+	for _, want := range []string{"cli:claude", "cli:codex", "cli:agy"} {
+		if !found[want] {
+			t.Errorf("expected %q in wizard model list", want)
+		}
+	}
+}

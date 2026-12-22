@@ -1013,6 +1013,15 @@ func executeBuildLoop(
 			// should retry the LLM without moving the build-attempt counter
 			// since the codebase was not modified.
 			lastPatchError = fixRes.Error
+			if strings.Contains(fixRes.Error, "LLM did not return a file to modify") || strings.Contains(fixRes.Error, "model declined to propose a fix") {
+				if !opts.JSONMode {
+					fmt.Printf("  %s Model declined to propose a fix: %s\n\n", styleWarn, fixRes.Error)
+				}
+				revertBackups(ws.Root, sessDir)
+				planner.CurrentStep = "escalated"
+				_ = SavePlanner(sessDir, planner)
+				return fmt.Errorf("build failed and %s", fixRes.Error)
+			}
 			if fixRes.TargetFile != "" {
 				forceIncludeFile = fixRes.TargetFile
 			}

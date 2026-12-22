@@ -269,7 +269,10 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("wizard failed or aborted: %w", err)
 		}
-		if agentFlag == "" {
+		if strings.HasPrefix(m, "cli:") {
+			agentFlag = strings.TrimPrefix(m, "cli:")
+			deployModel = ""
+		} else if agentFlag == "" {
 			deployModel = m
 		}
 		deployAction = string(a)

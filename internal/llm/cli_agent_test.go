@@ -151,7 +151,7 @@ func TestCLIAgentModel_Codex(t *testing.T) {
 	if res.Usage.InputTokens != 50 || res.Usage.OutputTokens != 10 || res.Usage.TotalTokens != 60 {
 		t.Errorf("Usage = %+v, want in=50 out=10 total=60", res.Usage)
 	}
-	wantArgs := []string{"exec", "--json", "--cd", "/repo", "--skip-git-repo-check", "-s", "read-only", "-c", `approval_policy="never"`, "-"}
+	wantArgs := []string{"exec", "--json", "--cd", "/repo", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=never", "-"}
 	if strings.Join(runner.gotArgs, " ") != strings.Join(wantArgs, " ") {
 		t.Errorf("args = %v, want %v", runner.gotArgs, wantArgs)
 	}

@@ -179,7 +179,7 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 			"--cd", m.WorkspaceRoot,
 			"--skip-git-repo-check",
 			"-s", "read-only",
-			"-c", `approval_policy="never"`,
+			"-c", "approval_policy=never",
 			"-",
 		}
 		stdout, stderr, runErr := runner.Run(runCtx, m.WorkspaceRoot, nil, prompt, binary, args...)

@@ -202,7 +202,12 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		primaryFileContext = fileContext
 	}
 
-	userPrompt := fmt.Sprintf("Framework: %s\n\nBuild Log Excerpt:\n```\n%s\n```\n%s", framework, buildLog, fileContext)
+	fileTree := listWorkspaceFiles(f.WorkspaceRoot, 150)
+	if fileTree != "" {
+		fileTree = "\nProject Files:\n" + fileTree + "\n"
+	}
+
+	userPrompt := fmt.Sprintf("Framework: %s\n%s\nBuild Log Excerpt:\n```\n%s\n```\n%s", framework, fileTree, buildLog, fileContext)
 	if f.LastPatchError != "" {
 		userPrompt += fmt.Sprintf("\n\n⚠️ Previous fix attempt FAILED to apply: %s\nThe old_str you used did not match the file exactly. Study the file contents above carefully and try a different, shorter, more exact old_str.", f.LastPatchError)
 	}
@@ -227,7 +232,7 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	doMinimalRetry := func() (FixResponse, *provider.Usage, error) {
 		minimalUserPrompt := fmt.Sprintf("Framework: %s\n\nBuild Log Excerpt:\n```\n%s\n```\n%s", framework, buildLog, primaryFileContext)
 		retryPrompt := systemPrompt
-		if idx := strings.Index(retryPrompt, "Before proposing a fix"); idx != -1 {
+		if idx := strings.Index(retryPrompt, "Before proposing a fix, you may call any of these read-only tools"); idx != -1 {
 			retryPrompt = retryPrompt[:idx]
 		}
 		retryPrompt += "\n\nIMPORTANT: Output ONLY the raw JSON object, no markdown fences, no explanation. DO NOT CALL ANY TOOLS. YOU MUST OUTPUT THE JSON RESULT IMMEDIATELY.\nYour JSON object MUST conform EXACTLY to this structure:\n{\n  \"file\": \"path to the file to modify\",\n  \"old_str\": \"the exact characters to replace\",\n  \"new_str\": \"the exact characters to replace them with\",\n  \"reasoning\": \"brief explanation of the fix\"\n}"
@@ -372,9 +377,13 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	}
 
 	if fix.File == "" {
+		errMsg := "LLM did not return a file to modify"
+		if fix.Reasoning != "" {
+			errMsg += " (Reasoning: " + fix.Reasoning + ")"
+		}
 		return ToolResult{
 			Success:    false,
-			Error:      "LLM did not return a file to modify",
+			Error:      errMsg,
 			Duration:   time.Since(start),
 			TokenUsage: tu,
 		}, nil
@@ -433,7 +442,7 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 
 // extractFilePath is a simple heuristic to find a file path in the build log.
 func extractFilePath(log string) string {
-	re := regexp.MustCompile(`([a-zA-Z0-9_\-\.\/\\]+\.(go|ts|tsx|js|jsx|json|py|rs|c|cpp|h)):\d+`)
+	re := regexp.MustCompile(`([a-zA-Z0-9_\-\.\/\\]+\.(go|ts|tsx|js|jsx|json|py|rs|c|cpp|h))[:(]\d+`)
 	matches := re.FindStringSubmatch(log)
 	if len(matches) > 1 {
 		path := matches[1]
@@ -442,6 +451,36 @@ func extractFilePath(log string) string {
 		return path
 	}
 	return ""
+}
+
+func listWorkspaceFiles(root string, maxFiles int) string {
+	skipDirs := map[string]bool{
+		".git": true, "node_modules": true, ".atlas": true,
+		"vendor": true, "dist": true, "build": true, "out": true,
+		"__pycache__": true, ".venv": true,
+	}
+	var files []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != root && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if len(files) >= maxFiles {
+			return filepath.SkipAll
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	return strings.Join(files, "\n")
 }
 
 func isTokenOrRateLimitError(err error) bool {
