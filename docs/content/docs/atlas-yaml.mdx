@@ -50,7 +50,8 @@ health_check:
 |---|---|---|---|
 | `provider` | `string` | `vercel`, `netlify`, `render`, `railway` | `--provider` |
 | `action` | `string` | `build`, `test`, `deploy`, `test-and-deploy` | `--action` |
-| `model` | `string` | Any supported provider or model alias | `--model` |
+| `model` | `string` | Any supported provider or model alias (or `none`) | `--model` |
+| `agent` | `string` | `claude`, `codex`, `agy` (cannot be combined with `model`) | `--agent` |
 | `allow_dirty` | `bool` | `true` / `false` | `--allow-dirty` |
 | `strict_env` | `bool` | `true` / `false` | `--strict-env` |
 | `auto_rollback` | `bool` | `true` / `false` | `--auto-rollback-on-unhealthy` |
