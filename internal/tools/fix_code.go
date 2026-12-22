@@ -217,7 +217,8 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		strings.HasPrefix(strings.ToLower(f.ProviderName), "codestral") ||
 		strings.HasPrefix(strings.ToLower(f.ProviderName), "devstral") ||
 		strings.HasPrefix(strings.ToLower(f.ProviderName), "pixtral")
-	skipStructured := isMistralFamily
+	isCLIAgent := strings.HasPrefix(strings.ToLower(f.ProviderName), "cli:")
+	skipStructured := isMistralFamily || isCLIAgent
 
 	var fix FixResponse
 	var usage *provider.Usage
@@ -303,7 +304,7 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		// Tools are disabled here to avoid provider-specific bugs (like Groq rejecting reasoning_content in tool-call history).
 		// We use a clean system prompt to ensure the model doesn't hallucinate tool calls based on the original skill prompt.
 		fallbackPrompt := systemPrompt
-		if idx := strings.Index(fallbackPrompt, "Before proposing a fix"); idx != -1 {
+		if idx := strings.Index(fallbackPrompt, "Before proposing a fix, you may call any of these read-only tools"); idx != -1 {
 			fallbackPrompt = fallbackPrompt[:idx]
 		}
 		fallbackPrompt += "\n\nIMPORTANT: Output ONLY the raw JSON object, no markdown fences, no explanation. DO NOT CALL ANY TOOLS. YOU MUST OUTPUT THE JSON RESULT IMMEDIATELY.\nYour JSON object MUST conform EXACTLY to this structure:\n{\n  \"file\": \"path to the file to modify\",\n  \"old_str\": \"the exact characters to replace\",\n  \"new_str\": \"the exact characters to replace them with\",\n  \"reasoning\": \"brief explanation of the fix\"\n}"

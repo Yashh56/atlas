@@ -16,6 +16,7 @@ type ProjectConfig struct {
 	Provider     string                   `yaml:"provider"`
 	Action       string                   `yaml:"action"`
 	Model        string                   `yaml:"model"`
+	Agent        string                   `yaml:"agent,omitempty"`
 	AllowDirty   *bool                    `yaml:"allow_dirty"`
 	StrictEnv    *bool                    `yaml:"strict_env"`
 	AutoRollback *bool                    `yaml:"auto_rollback"`
@@ -90,6 +91,7 @@ func LoadProject(workspaceRoot string) (*ProjectConfig, error) {
 		return nil, err
 	}
 	cfg.Action = strings.TrimSpace(cfg.Action)
+	cfg.Agent = strings.ToLower(strings.TrimSpace(cfg.Agent))
 
 	return &cfg, nil
 }
@@ -100,6 +102,14 @@ func (c *ProjectConfig) validate(path string) error {
 		case "build", "test", "deploy", "test-and-deploy":
 		default:
 			return fmt.Errorf("invalid action %q in %s: must be one of build, test, deploy, test-and-deploy", c.Action, path)
+		}
+	}
+
+	if ag := strings.ToLower(strings.TrimSpace(c.Agent)); ag != "" {
+		switch ag {
+		case "claude", "codex", "agy":
+		default:
+			return fmt.Errorf("invalid agent %q in %s: must be one of claude, codex, agy", c.Agent, path)
 		}
 	}
 

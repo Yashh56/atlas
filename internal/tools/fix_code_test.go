@@ -452,3 +452,61 @@ func TestFixCode_TokenOrRateLimitExhaustion(t *testing.T) {
 		t.Errorf("expected error to contain 'token or rate limit exhaustion', got: %s", res.Error)
 	}
 }
+
+func TestFixCode_CLIAgentUsesGenerateText(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("main.go:4: syntax error"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+	os.WriteFile(filepath.Join(ws, "main.go"), []byte("broken code"), 0o644)
+
+	calls := 0
+	var gotResponseFormat *provider.ResponseFormat
+	var gotToolsLen int
+	inspectModel := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			calls++
+			gotResponseFormat = params.ResponseFormat
+			gotToolsLen = len(params.Tools)
+			return &provider.GenerateResult{
+				Text:         `{"file": "main.go", "old_str": "broken code", "new_str": "fixed code", "reasoning": "cli agent fix"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	tool := tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         inspectModel,
+		ProviderName:  "cli:claude",
+		SessionDir:    sessDir,
+	}
+
+	res, err := tool.Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %s", res.Error)
+	}
+	if calls != 1 {
+		t.Errorf("expected 1 GenerateText call, got %d", calls)
+	}
+	if gotResponseFormat != nil {
+		t.Errorf("expected ResponseFormat == nil (GenerateText path), got %+v", gotResponseFormat)
+	}
+	if gotToolsLen != 0 {
+		t.Errorf("expected 0 tools on GenerateText path, got %d", gotToolsLen)
+	}
+	content, err := os.ReadFile(filepath.Join(ws, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "fixed code" {
+		t.Errorf("expected 'fixed code', got %q", string(content))
+	}
+}
