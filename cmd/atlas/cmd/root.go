@@ -261,11 +261,17 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	needsWizard := isInteractive && ((deployModel == "" && agentFlag == "") || deployAction == "" || (actionNeedsProvider(orchestrator.Action(deployAction)) && deployProvider == ""))
 
 	if needsWizard {
-		m, a, p, err := RunWizard(deployModel, orchestrator.Action(deployAction), deployProvider)
+		wizardModel := deployModel
+		if agentFlag != "" && wizardModel == "" {
+			wizardModel = "none"
+		}
+		m, a, p, err := RunWizard(wizardModel, orchestrator.Action(deployAction), deployProvider)
 		if err != nil {
 			return fmt.Errorf("wizard failed or aborted: %w", err)
 		}
-		deployModel = m
+		if agentFlag == "" {
+			deployModel = m
+		}
 		deployAction = string(a)
 		deployProvider = p
 	} else if !isInteractive {
@@ -339,11 +345,13 @@ func applyProjectConfig(cmd *cobra.Command, projectCfg *config.ProjectConfig) (b
 	if !cmd.Flags().Changed("action") && projectCfg.Action != "" {
 		deployAction = projectCfg.Action
 	}
-	if !cmd.Flags().Changed("model") && projectCfg.Model != "" {
-		deployModel = projectCfg.Model
-	}
-	if !cmd.Flags().Changed("agent") && projectCfg.Agent != "" {
-		agentFlag = projectCfg.Agent
+	if !cmd.Flags().Changed("model") && !cmd.Flags().Changed("agent") {
+		if projectCfg.Model != "" {
+			deployModel = projectCfg.Model
+		}
+		if projectCfg.Agent != "" {
+			agentFlag = projectCfg.Agent
+		}
 	}
 	if !cmd.Flags().Changed("allow-dirty") && projectCfg.AllowDirty != nil {
 		deployAllowDirty = *projectCfg.AllowDirty

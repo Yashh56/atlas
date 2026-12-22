@@ -234,6 +234,21 @@ func TestCLIAgentModel_AgyStreamAndFallback(t *testing.T) {
 			t.Errorf("expected error mentioning status ERROR, got %v", err)
 		}
 	})
+
+	t.Run("missing result status fails even with text deltas", func(t *testing.T) {
+		runner := &fakeAgentRunner{
+			stdout: `{"step_update":{"step_type":"agent_response","text_delta":"partial"}}`,
+			err:    nil,
+		}
+		m := &CLIAgentModel{AgentName: "agy", Runner: runner}
+		_, err := m.DoGenerate(context.Background(), testGenerateParams())
+		if err == nil {
+			t.Fatal("expected error for missing agy result status, got nil")
+		}
+		if !strings.Contains(err.Error(), "non-SUCCESS") {
+			t.Errorf("expected error mentioning non-SUCCESS status, got %v", err)
+		}
+	})
 }
 
 func TestCLIAgentModel_StderrTailCappedAt64KB(t *testing.T) {

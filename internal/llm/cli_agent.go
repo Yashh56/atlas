@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -27,8 +29,27 @@ type AgentCommandRunner interface {
 type execAgentCommandRunner struct{}
 
 func (execAgentCommandRunner) Run(ctx context.Context, dir string, env []string, stdin string, name string, args ...string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmdName := name
+	cmdArgs := args
+	if runtime.GOOS == "windows" {
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext == ".cmd" || ext == ".bat" {
+			if strings.ContainsAny(dir, "&|<>^%!\"") {
+				return "", "", fmt.Errorf("workspace path %q contains characters unsafe for Windows batch shim %s", dir, name)
+			}
+			for _, a := range args {
+				if strings.ContainsAny(a, "&|<>^%!\"") {
+					return "", "", fmt.Errorf("argument %q contains characters unsafe for Windows batch shim %s", a, name)
+				}
+			}
+			cmdArgs = append([]string{"/d", "/c", name}, args...)
+			cmdName = "cmd.exe"
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, cmdName, cmdArgs...)
 	cmd.Dir = dir
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = strings.NewReader(stdin)
 
@@ -356,7 +377,7 @@ func parseAgyOutput(stdout string) (string, provider.Usage, error) {
 			}
 		}
 	}
-	if resultStatus != "" && resultStatus != "SUCCESS" {
+	if resultStatus != "SUCCESS" {
 		return "", usage, fmt.Errorf("cli agent agy returned non-SUCCESS status %q", resultStatus)
 	}
 	if deltaBuf.Len() > 0 {
