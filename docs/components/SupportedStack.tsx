@@ -1,4 +1,4 @@
-import { MONO_STYLE, STACK_CATEGORIES } from "./landingData";
+import { CODING_AGENTS, MONO_STYLE, STACK_CATEGORIES } from "./landingData";
 
 interface SupportedStackProps {
   isArriving: boolean;
@@ -58,6 +58,28 @@ export function SupportedStack({ isArriving }: SupportedStackProps) {
             </div>
           </div>
         ))}
+      </div>
+      <div className="w-full max-w-[1200px] bg-[#f3f4ec] dark:bg-[#12251d] border border-[#cdd5c8] dark:border-[#344b3e] rounded-[8px] px-[20px] py-[18px] flex flex-col md:flex-row md:items-center md:justify-between gap-[14px]">
+        <div className="flex flex-col gap-[3px]">
+          <h3 className="font-semibold text-[17px] leading-[23px] tracking-[-0.25px] text-[#182720] dark:text-[#f4f8f1]">
+            Coding agents
+          </h3>
+          <p className="text-[13px] leading-[20px] text-[#48594e] dark:text-[#aabeb0]">
+            Zero-API-key local diagnosis via <code style={MONO_STYLE}>--agent</code> in read-only plan mode.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-[8px]">
+          {CODING_AGENTS.map((agent) => (
+            <span
+              key={agent.name}
+              className="bg-[#f9f8f2] dark:bg-[#1a3026] border border-[#cdd5c8] dark:border-[#344b3e] rounded-[4px] px-[10px] py-[5px] text-[12px] leading-[18px] text-[#18382a] dark:text-[#f4f8f1] inline-flex items-center gap-[7px]"
+              style={MONO_STYLE}
+            >
+              <i className={`${agent.iconClass} text-[15px] leading-none`} aria-hidden="true" />
+              {agent.name}
+            </span>
+          ))}
+        </div>
       </div>
     </section>
   );
