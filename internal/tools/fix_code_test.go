@@ -510,3 +510,194 @@ func TestFixCode_CLIAgentUsesGenerateText(t *testing.T) {
 		t.Errorf("expected 'fixed code', got %q", string(content))
 	}
 }
+
+func TestFixCode_MultiPatchSingleFileAndAtomicRollback(t *testing.T) {
+	t.Run("applies all patches in one file", func(t *testing.T) {
+		ws := t.TempDir()
+		sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+		os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+		state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "react"})
+		logPath := filepath.Join(sessDir, "logs", "build.log")
+		os.WriteFile(logPath, []byte("src/App.tsx(2,1): error TS2304: Cannot find name 'adadad'."), 0o644)
+		state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+		os.MkdirAll(filepath.Join(ws, "src"), 0o755)
+		orig := "function App() {\n  adadad\n  returdadan (<div>ok</div>)\n}\n"
+		os.WriteFile(filepath.Join(ws, "src", "App.tsx"), []byte(orig), 0o644)
+
+		inspectModel := &fakeInspectModel{
+			fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+				return &provider.GenerateResult{
+					Text:         `{"file":"src/App.tsx","patches":[{"old_str":"  adadad\n","new_str":""},{"old_str":"returdadan (","new_str":"return ("}],"reasoning":"fix both typos"}`,
+					FinishReason: provider.FinishStop,
+				}, nil
+			},
+		}
+
+		res, err := (tools.FixCode{
+			WorkspaceRoot: ws,
+			Model:         inspectModel,
+			ProviderName:  "cli:agy",
+			SessionDir:    sessDir,
+		}).Execute(context.Background(), &session.Session{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Success {
+			t.Fatalf("expected success, got error: %s", res.Error)
+		}
+		if res.TargetFile != "src/App.tsx" {
+			t.Errorf("TargetFile = %q, want src/App.tsx", res.TargetFile)
+		}
+		got, _ := os.ReadFile(filepath.Join(ws, "src", "App.tsx"))
+		want := "function App() {\n  return (<div>ok</div>)\n}\n"
+		if string(got) != want {
+			t.Errorf("content = %q, want %q", string(got), want)
+		}
+	})
+
+	t.Run("rolls back atomically if second patch fails", func(t *testing.T) {
+		ws := t.TempDir()
+		sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+		os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+		state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "react"})
+		logPath := filepath.Join(sessDir, "logs", "build.log")
+		os.WriteFile(logPath, []byte("src/App.tsx(2,1): error TS2304"), 0o644)
+		state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+		os.MkdirAll(filepath.Join(ws, "src"), 0o755)
+		orig := "line1\nline2\n"
+		os.WriteFile(filepath.Join(ws, "src", "App.tsx"), []byte(orig), 0o644)
+
+		inspectModel := &fakeInspectModel{
+			fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+				return &provider.GenerateResult{
+					Text:         `{"file":"src/App.tsx","patches":[{"old_str":"line1","new_str":"LINE1"},{"old_str":"missing","new_str":"nope"}],"reasoning":"partial fail"}`,
+					FinishReason: provider.FinishStop,
+				}, nil
+			},
+		}
+
+		res, err := (tools.FixCode{
+			WorkspaceRoot: ws,
+			Model:         inspectModel,
+			ProviderName:  "cli:agy",
+			SessionDir:    sessDir,
+		}).Execute(context.Background(), &session.Session{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Success {
+			t.Fatal("expected failure when second patch does not match")
+		}
+		got, _ := os.ReadFile(filepath.Join(ws, "src", "App.tsx"))
+		if string(got) != orig {
+			t.Errorf("expected atomic rollback to %q, got %q", orig, string(got))
+		}
+	})
+}
+
+func TestFixCode_MultiFileSingleCallAndAtomicRollback(t *testing.T) {
+	t.Run("loads all failing files and applies fixes in one call", func(t *testing.T) {
+		ws := t.TempDir()
+		sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+		os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+		os.MkdirAll(filepath.Join(ws, "src"), 0o755)
+
+		state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "react"})
+		logPath := filepath.Join(sessDir, "logs", "build.log")
+		buildLog := "src/App.tsx(1,1): error TS2304: Cannot find name 'a'.\nsrc/Header.tsx(1,1): error TS2304: Cannot find name 'b'.\nsrc/App.tsx(2,1): error TS2304: duplicate file should dedupe."
+		os.WriteFile(logPath, []byte(buildLog), 0o644)
+		state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+		os.WriteFile(filepath.Join(ws, "src", "App.tsx"), []byte("const x = a;\n"), 0o644)
+		os.WriteFile(filepath.Join(ws, "src", "Header.tsx"), []byte("const y = b;\n"), 0o644)
+
+		calls := 0
+		var promptText string
+		inspectModel := &fakeInspectModel{
+			fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+				calls++
+				for _, m := range params.Messages {
+					for _, p := range m.Content {
+						promptText += p.Text
+					}
+				}
+				return &provider.GenerateResult{
+					Text:         `{"files":[{"file":"src/App.tsx","patches":[{"old_str":"const x = a;","new_str":"const x = 1;"}]},{"file":"src/Header.tsx","patches":[{"old_str":"const y = b;","new_str":"const y = 2;"}]}],"reasoning":"fix both files"}`,
+					FinishReason: provider.FinishStop,
+				}, nil
+			},
+		}
+
+		res, err := (tools.FixCode{
+			WorkspaceRoot: ws,
+			Model:         inspectModel,
+			ProviderName:  "cli:codex",
+			SessionDir:    sessDir,
+		}).Execute(context.Background(), &session.Session{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Success {
+			t.Fatalf("expected success, got error: %s", res.Error)
+		}
+		if calls != 1 {
+			t.Errorf("expected 1 CLI call, got %d", calls)
+		}
+		if !strings.Contains(promptText, "Contents of src/App.tsx:") || !strings.Contains(promptText, "Contents of src/Header.tsx:") {
+			t.Errorf("expected both failing files in prompt, got:\n%s", promptText)
+		}
+		appGot, _ := os.ReadFile(filepath.Join(ws, "src", "App.tsx"))
+		hdrGot, _ := os.ReadFile(filepath.Join(ws, "src", "Header.tsx"))
+		if string(appGot) != "const x = 1;\n" {
+			t.Errorf("App.tsx = %q, want const x = 1;", string(appGot))
+		}
+		if string(hdrGot) != "const y = 2;\n" {
+			t.Errorf("Header.tsx = %q, want const y = 2;", string(hdrGot))
+		}
+	})
+
+	t.Run("rolls back first file atomically if second file patch fails", func(t *testing.T) {
+		ws := t.TempDir()
+		sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+		os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+		os.MkdirAll(filepath.Join(ws, "src"), 0o755)
+
+		state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "react"})
+		logPath := filepath.Join(sessDir, "logs", "build.log")
+		os.WriteFile(logPath, []byte("src/App.tsx(1,1): error TS2304\nsrc/Header.tsx(1,1): error TS2304"), 0o644)
+		state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+		os.WriteFile(filepath.Join(ws, "src", "App.tsx"), []byte("orig app\n"), 0o644)
+		os.WriteFile(filepath.Join(ws, "src", "Header.tsx"), []byte("orig header\n"), 0o644)
+
+		inspectModel := &fakeInspectModel{
+			fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+				return &provider.GenerateResult{
+					Text:         `{"files":[{"file":"src/App.tsx","patches":[{"old_str":"orig app","new_str":"MODIFIED"}]},{"file":"src/Header.tsx","patches":[{"old_str":"does not exist","new_str":"nope"}]}],"reasoning":"partial cross-file fail"}`,
+					FinishReason: provider.FinishStop,
+				}, nil
+			},
+		}
+
+		res, err := (tools.FixCode{
+			WorkspaceRoot: ws,
+			Model:         inspectModel,
+			ProviderName:  "cli:agy",
+			SessionDir:    sessDir,
+		}).Execute(context.Background(), &session.Session{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Success {
+			t.Fatal("expected failure when second file patch does not match")
+		}
+		appGot, _ := os.ReadFile(filepath.Join(ws, "src", "App.tsx"))
+		hdrGot, _ := os.ReadFile(filepath.Join(ws, "src", "Header.tsx"))
+		if string(appGot) != "orig app\n" {
+			t.Errorf("expected App.tsx rolled back to orig app, got %q", string(appGot))
+		}
+		if string(hdrGot) != "orig header\n" {
+			t.Errorf("expected Header.tsx unchanged, got %q", string(hdrGot))
+		}
+	})
+}

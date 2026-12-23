@@ -164,6 +164,8 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 			"--permission-mode", "plan",
 			"--no-session-persistence",
 			"--strict-mcp-config",
+			"--restricted",
+			"--tools", "",
 		}
 		env := []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}
 		stdout, stderr, runErr := runner.Run(runCtx, m.WorkspaceRoot, env, prompt, binary, args...)
@@ -176,6 +178,7 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 		args := []string{
 			"exec",
 			"--json",
+			"--ignore-user-config",
 			"--cd", m.WorkspaceRoot,
 			"--skip-git-repo-check",
 			"-s", "read-only",

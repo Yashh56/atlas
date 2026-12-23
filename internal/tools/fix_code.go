@@ -33,13 +33,29 @@ type FixCode struct {
 
 func (f FixCode) Name() string { return "fix_code" }
 
+// PatchEdit represents a single exact-match replacement inside a file.
+type PatchEdit struct {
+	OldStr string `json:"old_str"`
+	NewStr string `json:"new_str"`
+}
+
+// FilePatch groups exact-match replacements for one file.
+type FilePatch struct {
+	File    string      `json:"file"`
+	Patches []PatchEdit `json:"patches"`
+}
+
 // FixResponse is the structured output type for the fix-code LLM call.
 // GoAI's GenerateObject auto-generates the JSON schema from this struct.
+// Models may supply a single (old_str, new_str) pair, multiple edits for one
+// file via patches, or edits across multiple files via files.
 type FixResponse struct {
-	File      string `json:"file"`
-	OldStr    string `json:"old_str"`
-	NewStr    string `json:"new_str"`
-	Reasoning string `json:"reasoning"`
+	File      string      `json:"file,omitempty"`
+	OldStr    string      `json:"old_str,omitempty"`
+	NewStr    string      `json:"new_str,omitempty"`
+	Patches   []PatchEdit `json:"patches,omitempty"`
+	Files     []FilePatch `json:"files,omitempty"`
+	Reasoning string      `json:"reasoning"`
 }
 
 func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult, error) {
@@ -111,20 +127,39 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		}
 	}
 
-	filePath := extractFilePath(buildLog)
+	isCLIAgent := strings.HasPrefix(strings.ToLower(f.ProviderName), "cli:")
+
+	filePaths := extractFilePaths(buildLog)
+	var filePath string
+	if len(filePaths) > 0 {
+		filePath = filePaths[0]
+	}
+	for _, fp := range filePaths {
+		absPath := filepath.Join(f.WorkspaceRoot, fp)
+		if loadedPaths[absPath] {
+			continue
+		}
+		contentBytes, err := os.ReadFile(absPath)
+		if err != nil {
+			continue
+		}
+		snippet := fmt.Sprintf("\nContents of %s:\n```\n%s\n```\n", fp, string(contentBytes))
+		primaryFileContext += snippet
+		fileContext += snippet
+		loadedPaths[absPath] = true
+	}
 	if filePath != "" {
 		absPath := filepath.Join(f.WorkspaceRoot, filePath)
-		contentBytes, err := os.ReadFile(absPath)
-		if err == nil {
-			snippet := fmt.Sprintf("\nContents of %s:\n```\n%s\n```\n", filePath, string(contentBytes))
-			primaryFileContext += snippet
-			fileContext += snippet
-			loadedPaths[absPath] = true
+		if loadedPaths[absPath] {
 
-			// Load sibling source files from the same directory for immediate context
+			// Skip loading sibling files for CLI agents when the compiler already pinpointed the failing file.
+			var entries []os.DirEntry
+			var dirErr error
 			dirPath := filepath.Dir(absPath)
 			isRoot := filepath.Clean(dirPath) == filepath.Clean(f.WorkspaceRoot)
-			entries, dirErr := os.ReadDir(dirPath)
+			if !isCLIAgent {
+				entries, dirErr = os.ReadDir(dirPath)
+			}
 			if dirErr == nil {
 				for _, entry := range entries {
 					if len(fileContext) >= maxContextBytes {
@@ -222,7 +257,6 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		strings.HasPrefix(strings.ToLower(f.ProviderName), "codestral") ||
 		strings.HasPrefix(strings.ToLower(f.ProviderName), "devstral") ||
 		strings.HasPrefix(strings.ToLower(f.ProviderName), "pixtral")
-	isCLIAgent := strings.HasPrefix(strings.ToLower(f.ProviderName), "cli:")
 	skipStructured := isMistralFamily || isCLIAgent
 
 	var fix FixResponse
@@ -312,7 +346,7 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		if idx := strings.Index(fallbackPrompt, "Before proposing a fix, you may call any of these read-only tools"); idx != -1 {
 			fallbackPrompt = fallbackPrompt[:idx]
 		}
-		fallbackPrompt += "\n\nIMPORTANT: Output ONLY the raw JSON object, no markdown fences, no explanation. DO NOT CALL ANY TOOLS. YOU MUST OUTPUT THE JSON RESULT IMMEDIATELY.\nYour JSON object MUST conform EXACTLY to this structure:\n{\n  \"file\": \"path to the file to modify\",\n  \"old_str\": \"the exact characters to replace\",\n  \"new_str\": \"the exact characters to replace them with\",\n  \"reasoning\": \"brief explanation of the fix\"\n}"
+		fallbackPrompt += "\n\nIMPORTANT: Output ONLY the raw JSON object, no markdown fences, no explanation. DO NOT CALL ANY TOOLS. YOU MUST OUTPUT THE JSON RESULT IMMEDIATELY.\nFix ALL reported errors across ALL failing files in ONE response using the \"files\" array:\n{\n  \"files\": [\n    {\n      \"file\": \"path/to/file.ext\",\n      \"patches\": [\n        {\"old_str\": \"exact characters to replace\", \"new_str\": \"replacement characters\"}\n      ]\n    }\n  ],\n  \"reasoning\": \"brief explanation of the fix\"\n}\n(Single-file \"file\" + \"patches\" or \"file\" + \"old_str\"/\"new_str\" is also accepted.)"
 
 		fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 60*time.Second)
 		defer fallbackCancel()
@@ -376,21 +410,34 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		}
 	}
 
-	if fix.File == "" {
-		errMsg := "LLM did not return a file to modify"
-		if fix.Reasoning != "" {
-			errMsg += " (Reasoning: " + fix.Reasoning + ")"
+	var filePatches []FilePatch
+	if len(fix.Files) > 0 {
+		filePatches = fix.Files
+	} else if fix.File != "" {
+		var edits []PatchEdit
+		if len(fix.Patches) > 0 {
+			edits = fix.Patches
+		} else if fix.OldStr != "" || fix.NewStr != "" {
+			edits = []PatchEdit{{OldStr: fix.OldStr, NewStr: fix.NewStr}}
 		}
-		return ToolResult{
-			Success:    false,
-			Error:      errMsg,
-			Duration:   time.Since(start),
-			TokenUsage: tu,
-		}, nil
+		if len(edits) > 0 {
+			filePatches = []FilePatch{{File: fix.File, Patches: edits}}
+		}
 	}
 
-	if fix.OldStr == "" && fix.NewStr == "" {
-		// Model signalled it can't confidently fix — treat as a non-actionable response
+	if len(filePatches) == 0 {
+		if fix.File == "" && len(fix.Files) == 0 {
+			errMsg := "LLM did not return a file to modify"
+			if fix.Reasoning != "" {
+				errMsg += " (Reasoning: " + fix.Reasoning + ")"
+			}
+			return ToolResult{
+				Success:    false,
+				Error:      errMsg,
+				Duration:   time.Since(start),
+				TokenUsage: tu,
+			}, nil
+		}
 		errMsg := "LLM returned an empty old_str and new_str (model declined to propose a fix)"
 		if fix.Reasoning != "" {
 			errMsg += " (Reasoning: " + fix.Reasoning + ")"
@@ -404,37 +451,113 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		}, nil
 	}
 
-	// 5. Write file
-	patcher := PatchFile{
-		WorkspaceRoot: f.WorkspaceRoot,
-		SessionDir:    f.SessionDir,
-		Path:          fix.File,
-		OldStr:        fix.OldStr,
-		NewStr:        fix.NewStr,
+	type fileSnapshot struct {
+		absPath string
+		exists  bool
+		content []byte
+	}
+	snapshots := make([]fileSnapshot, 0, len(filePatches))
+	seenSnap := map[string]bool{}
+	absRoot, rootErr := filepath.Abs(f.WorkspaceRoot)
+
+	restoreAll := func() {
+		for _, snap := range snapshots {
+			if snap.exists {
+				_ = os.WriteFile(snap.absPath, snap.content, 0o644)
+			} else {
+				_ = os.Remove(snap.absPath)
+			}
+		}
 	}
 
-	writeRes, err := patcher.Execute(ctx, sess)
-	if err != nil {
-		return ToolResult{Success: false, Error: err.Error(), TargetFile: fix.File, Duration: time.Since(start), TokenUsage: tu}, nil
+	for _, fp := range filePatches {
+		if fp.File == "" || len(fp.Patches) == 0 {
+			return ToolResult{
+				Success:    false,
+				Error:      "LLM returned a file entry with empty file path or patches",
+				Duration:   time.Since(start),
+				TokenUsage: tu,
+			}, nil
+		}
+		if rootErr == nil {
+			if t, err := filepath.Abs(filepath.Join(absRoot, filepath.Clean(fp.File))); err == nil {
+				if rel, err := filepath.Rel(absRoot, t); err == nil && !strings.HasPrefix(rel, "..") && rel != "." && !seenSnap[t] {
+					seenSnap[t] = true
+					snap := fileSnapshot{absPath: t}
+					if b, readErr := os.ReadFile(t); readErr == nil {
+						snap.exists = true
+						snap.content = b
+					}
+					snapshots = append(snapshots, snap)
+				}
+			}
+		}
 	}
-	if !writeRes.Success {
-		return ToolResult{Success: false, Error: writeRes.Error, TargetFile: fix.File, Duration: time.Since(start), TokenUsage: tu}, nil
+
+	// 5. Apply all exact-match edits across all target files atomically
+	for _, fp := range filePatches {
+		for i, edit := range fp.Patches {
+			if edit.OldStr == "" && edit.NewStr == "" {
+				restoreAll()
+				return ToolResult{
+					Success:    false,
+					Error:      fmt.Sprintf("%s patch %d contained empty old_str and new_str", fp.File, i+1),
+					TargetFile: fp.File,
+					Duration:   time.Since(start),
+					TokenUsage: tu,
+				}, nil
+			}
+			patcher := PatchFile{
+				WorkspaceRoot: f.WorkspaceRoot,
+				SessionDir:    f.SessionDir,
+				Path:          fp.File,
+				OldStr:        edit.OldStr,
+				NewStr:        edit.NewStr,
+			}
+			writeRes, err := patcher.Execute(ctx, sess)
+			if err != nil {
+				restoreAll()
+				return ToolResult{Success: false, Error: err.Error(), TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
+			}
+			if !writeRes.Success {
+				restoreAll()
+				return ToolResult{Success: false, Error: writeRes.Error, TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
+			}
+		}
 	}
 
 	// Generate a visual diff
-	diffBuilder := &strings.Builder{}
-	diffBuilder.WriteString(fmt.Sprintf("Fixed: %s — %q\n\n", fix.File, fix.Reasoning))
-
-	for _, line := range strings.Split(fix.OldStr, "\n") {
-		diffBuilder.WriteString(cliutil.StyleError.Render(fmt.Sprintf("- %s", line)) + "\n")
+	fileNames := make([]string, 0, len(filePatches))
+	for _, fp := range filePatches {
+		fileNames = append(fileNames, fp.File)
 	}
-	for _, line := range strings.Split(fix.NewStr, "\n") {
-		diffBuilder.WriteString(cliutil.StyleSuccess.Render(fmt.Sprintf("+ %s", line)) + "\n")
+	diffBuilder := &strings.Builder{}
+	diffBuilder.WriteString(fmt.Sprintf("Fixed: %s — %q\n\n", strings.Join(fileNames, ", "), fix.Reasoning))
+
+	for fi, fp := range filePatches {
+		if len(filePatches) > 1 {
+			if fi > 0 {
+				diffBuilder.WriteString("\n")
+			}
+			diffBuilder.WriteString(cliutil.StyleHighlight.Render(fp.File) + "\n")
+		}
+		for i, edit := range fp.Patches {
+			if len(fp.Patches) > 1 && i > 0 {
+				diffBuilder.WriteString("\n")
+			}
+			for _, line := range strings.Split(edit.OldStr, "\n") {
+				diffBuilder.WriteString(cliutil.StyleError.Render(fmt.Sprintf("- %s", line)) + "\n")
+			}
+			for _, line := range strings.Split(edit.NewStr, "\n") {
+				diffBuilder.WriteString(cliutil.StyleSuccess.Render(fmt.Sprintf("+ %s", line)) + "\n")
+			}
+		}
 	}
 	output := diffBuilder.String()
 	return ToolResult{
 		Success:    true,
 		Output:     output,
+		TargetFile: filePatches[0].File,
 		Duration:   time.Since(start),
 		TokenUsage: tu,
 	}, nil
@@ -442,15 +565,31 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 
 // extractFilePath is a simple heuristic to find a file path in the build log.
 func extractFilePath(log string) string {
-	re := regexp.MustCompile(`([a-zA-Z0-9_\-\.\/\\]+\.(go|ts|tsx|js|jsx|json|py|rs|c|cpp|h))[:(]\d+`)
-	matches := re.FindStringSubmatch(log)
-	if len(matches) > 1 {
-		path := matches[1]
-		path = strings.TrimPrefix(path, ".\\")
-		path = strings.TrimPrefix(path, "./")
-		return path
+	paths := extractFilePaths(log)
+	if len(paths) > 0 {
+		return paths[0]
 	}
 	return ""
+}
+
+func extractFilePaths(log string) []string {
+	re := regexp.MustCompile(`([a-zA-Z0-9_\-\.\/\\]+\.(go|ts|tsx|js|jsx|json|py|rs|c|cpp|h))[:(]\d+`)
+	all := re.FindAllStringSubmatch(log, -1)
+	seen := map[string]bool{}
+	var paths []string
+	for _, matches := range all {
+		if len(matches) <= 1 {
+			continue
+		}
+		p := strings.TrimPrefix(matches[1], ".\\")
+		p = strings.TrimPrefix(p, "./")
+		norm := filepath.ToSlash(p)
+		if !seen[norm] {
+			seen[norm] = true
+			paths = append(paths, norm)
+		}
+	}
+	return paths
 }
 
 func listWorkspaceFiles(root string, maxFiles int) string {

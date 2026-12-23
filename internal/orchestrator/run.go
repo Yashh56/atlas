@@ -963,6 +963,16 @@ func executeBuildLoop(
 			return fmt.Errorf("build failed and exhausted fix attempts. reverted using file snapshots")
 		}
 
+		if totalBuildAttempts >= maxTotalBuildAttempts {
+			if !opts.JSONMode {
+				fmt.Printf("%s Exhausted total build limit (%d attempts). Escalating and reverting changes...\n", styleArrow, maxTotalBuildAttempts)
+			}
+			revertBackups(ws.Root, sessDir)
+			planner.CurrentStep = "escalated"
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("build failed and reached maximum total build attempts (%d)", maxTotalBuildAttempts)
+		}
+
 		// Keep calling the LLM for fixes as long as we haven't burned the hard LLM ceiling.
 		// Patch failures (old_str not found) do NOT consume a build retry — only actual
 		// failed builds count toward retry.Max. The LLM ceiling (maxLLMFixes) is the
