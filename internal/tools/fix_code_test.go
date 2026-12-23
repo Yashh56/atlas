@@ -701,3 +701,81 @@ func TestFixCode_MultiFileSingleCallAndAtomicRollback(t *testing.T) {
 		}
 	})
 }
+
+type fakeResumingModel struct {
+	fakeInspectModel
+	hasSession bool
+}
+
+func (f *fakeResumingModel) HasSession() bool { return f.hasSession }
+
+func TestFixCode_ResumedCLISessionSkipsFullInstructionsAndTree(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+	os.MkdirAll(filepath.Join(ws, ".atlas", "skills"), 0o755)
+	os.WriteFile(filepath.Join(ws, ".atlas", "skills", "fix_build.md"), []byte("FULL_FIX_BUILD_INSTRUCTIONS_MARKER"), 0o644)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("main.go:4: undefined: missingVar"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+	os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\nvar x = missingVar\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, "other_tree_file.txt"), []byte("other"), 0o644)
+
+	var gotSystem string
+	var gotUser string
+	model := &fakeResumingModel{
+		hasSession: true,
+		fakeInspectModel: fakeInspectModel{
+			fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+				gotSystem = params.System
+				for _, m := range params.Messages {
+					for _, p := range m.Content {
+						gotUser += p.Text
+					}
+				}
+				return &provider.GenerateResult{
+					Text:         `{"files":[{"file":"main.go","patches":[{"old_str":"missingVar","new_str":"42"}]}],"reasoning":"define value"}`,
+					FinishReason: provider.FinishStop,
+				}, nil
+			},
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:claude",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %s", res.Error)
+	}
+	if strings.Contains(gotSystem, "FULL_FIX_BUILD_INSTRUCTIONS_MARKER") {
+		t.Errorf("expected resumed call to omit full fix_build.md instructions, got system: %q", gotSystem)
+	}
+	if !strings.Contains(gotSystem, "Continue fixing the build.") {
+		t.Errorf("expected compact resumed system prompt, got: %q", gotSystem)
+	}
+	if strings.Contains(gotUser, "Project Files:") || strings.Contains(gotUser, "other_tree_file.txt") {
+		t.Errorf("expected resumed call to omit Project Files tree, got user prompt:\n%s", gotUser)
+	}
+	if !strings.Contains(gotUser, "undefined: missingVar") {
+		t.Errorf("expected resumed call to include build log, got user prompt:\n%s", gotUser)
+	}
+	if !strings.Contains(gotUser, "Contents of main.go:") || !strings.Contains(gotUser, "var x = missingVar") {
+		t.Errorf("expected resumed call to include failing file contents, got user prompt:\n%s", gotUser)
+	}
+
+	content, err := os.ReadFile(filepath.Join(ws, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "package main\nvar x = 42\n" {
+		t.Errorf("main.go = %q, want %q", string(content), "package main\nvar x = 42\n")
+	}
+}

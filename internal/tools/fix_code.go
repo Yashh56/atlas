@@ -20,6 +20,10 @@ import (
 	"github.com/Yashh56/atlas/internal/state"
 )
 
+type sessionResumer interface {
+	HasSession() bool
+}
+
 // FixCode uses GoAI structured generation to fix build errors.
 // It depends on llm.Model (not llm.Client) so it can use GenerateStructured.
 type FixCode struct {
@@ -128,6 +132,12 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	}
 
 	isCLIAgent := strings.HasPrefix(strings.ToLower(f.ProviderName), "cli:")
+	isResumed := false
+	if isCLIAgent {
+		if r, ok := f.Model.(sessionResumer); ok && r.HasSession() {
+			isResumed = true
+		}
+	}
 
 	filePaths := extractFilePaths(buildLog)
 	var filePath string
@@ -237,9 +247,12 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		primaryFileContext = fileContext
 	}
 
-	fileTree := listWorkspaceFiles(f.WorkspaceRoot, 150)
-	if fileTree != "" {
-		fileTree = "\nProject Files:\n" + fileTree + "\n"
+	var fileTree string
+	if !isResumed {
+		fileTree = listWorkspaceFiles(f.WorkspaceRoot, 150)
+		if fileTree != "" {
+			fileTree = "\nProject Files:\n" + fileTree + "\n"
+		}
 	}
 
 	userPrompt := fmt.Sprintf("Framework: %s\n%s\nBuild Log Excerpt:\n```\n%s\n```\n%s", framework, fileTree, buildLog, fileContext)
@@ -342,11 +355,16 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		// Use GenerateText to bypass the strict JSON Schema + Tools conflict.
 		// Tools are disabled here to avoid provider-specific bugs (like Groq rejecting reasoning_content in tool-call history).
 		// We use a clean system prompt to ensure the model doesn't hallucinate tool calls based on the original skill prompt.
-		fallbackPrompt := systemPrompt
-		if idx := strings.Index(fallbackPrompt, "Before proposing a fix, you may call any of these read-only tools"); idx != -1 {
-			fallbackPrompt = fallbackPrompt[:idx]
+		var fallbackPrompt string
+		if isResumed {
+			fallbackPrompt = `Continue fixing the build. Output ONLY the raw JSON object matching the previously given schema ("files": [{"file", "patches": [{"old_str", "new_str"}]}], "reasoning"). Do not call any tools.`
+		} else {
+			fallbackPrompt = systemPrompt
+			if idx := strings.Index(fallbackPrompt, "Before proposing a fix, you may call any of these read-only tools"); idx != -1 {
+				fallbackPrompt = fallbackPrompt[:idx]
+			}
+			fallbackPrompt += "\n\nIMPORTANT: Output ONLY the raw JSON object, no markdown fences, no explanation. DO NOT CALL ANY TOOLS. YOU MUST OUTPUT THE JSON RESULT IMMEDIATELY.\nFix ALL reported errors across ALL failing files in ONE response using the \"files\" array:\n{\n  \"files\": [\n    {\n      \"file\": \"path/to/file.ext\",\n      \"patches\": [\n        {\"old_str\": \"exact characters to replace\", \"new_str\": \"replacement characters\"}\n      ]\n    }\n  ],\n  \"reasoning\": \"brief explanation of the fix\"\n}\n(Single-file \"file\" + \"patches\" or \"file\" + \"old_str\"/\"new_str\" is also accepted.)"
 		}
-		fallbackPrompt += "\n\nIMPORTANT: Output ONLY the raw JSON object, no markdown fences, no explanation. DO NOT CALL ANY TOOLS. YOU MUST OUTPUT THE JSON RESULT IMMEDIATELY.\nFix ALL reported errors across ALL failing files in ONE response using the \"files\" array:\n{\n  \"files\": [\n    {\n      \"file\": \"path/to/file.ext\",\n      \"patches\": [\n        {\"old_str\": \"exact characters to replace\", \"new_str\": \"replacement characters\"}\n      ]\n    }\n  ],\n  \"reasoning\": \"brief explanation of the fix\"\n}\n(Single-file \"file\" + \"patches\" or \"file\" + \"old_str\"/\"new_str\" is also accepted.)"
 
 		fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 60*time.Second)
 		defer fallbackCancel()

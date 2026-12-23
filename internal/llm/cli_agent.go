@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zendev-sh/goai/provider"
@@ -112,6 +113,51 @@ type CLIAgentModel struct {
 	BinaryPath    string
 	Timeout       time.Duration
 	Runner        AgentCommandRunner
+
+	mu        sync.Mutex
+	sessionID string
+	prevUsage provider.Usage
+}
+
+// HasSession reports whether a resumable CLI session ID has been recorded.
+func (m *CLIAgentModel) HasSession() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessionID != ""
+}
+
+func (m *CLIAgentModel) resetSession() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessionID = ""
+	m.prevUsage = provider.Usage{}
+}
+
+func normalizeUsageTotal(u provider.Usage) provider.Usage {
+	if u.TotalTokens == 0 && (u.InputTokens > 0 || u.OutputTokens > 0) {
+		u.TotalTokens = u.InputTokens + u.OutputTokens
+	}
+	return u
+}
+
+func usageDelta(cur, prev provider.Usage) provider.Usage {
+	in := cur.InputTokens - prev.InputTokens
+	if in < 0 {
+		in = 0
+	}
+	out := cur.OutputTokens - prev.OutputTokens
+	if out < 0 {
+		out = 0
+	}
+	total := cur.TotalTokens - prev.TotalTokens
+	if total < 0 {
+		total = 0
+	}
+	return provider.Usage{
+		InputTokens:  in,
+		OutputTokens: out,
+		TotalTokens:  total,
+	}
 }
 
 // ModelID returns "cli:<agent>".
@@ -150,6 +196,12 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 
 	prompt := buildCombinedPrompt(params)
 
+	m.mu.Lock()
+	sessionID := m.sessionID
+	prevUsage := m.prevUsage
+	m.mu.Unlock()
+	resumed := sessionID != ""
+
 	var (
 		text  string
 		usage provider.Usage
@@ -162,34 +214,74 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 			"-p",
 			"--output-format", "json",
 			"--permission-mode", "plan",
-			"--no-session-persistence",
 			"--strict-mcp-config",
-			"--restricted",
 			"--tools", "",
+		}
+		if resumed {
+			args = append(args, "--resume", sessionID)
 		}
 		env := []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}
 		stdout, stderr, runErr := runner.Run(runCtx, m.WorkspaceRoot, env, prompt, binary, args...)
 		if runErr != nil {
+			if resumed {
+				m.resetSession()
+			}
 			return nil, formatRunnerError(agent, runErr, stderr)
 		}
-		text, usage = parseClaudeOutput(stdout)
+		var newSessionID string
+		text, usage, newSessionID = parseClaudeOutput(stdout)
+		if newSessionID != "" {
+			m.mu.Lock()
+			m.sessionID = newSessionID
+			m.mu.Unlock()
+		}
 
 	case "codex":
-		args := []string{
-			"exec",
-			"--json",
-			"--ignore-user-config",
-			"--cd", m.WorkspaceRoot,
-			"--skip-git-repo-check",
-			"-s", "read-only",
-			"-c", "approval_policy=never",
-			"-",
+		var args []string
+		if resumed {
+			args = []string{
+				"exec", "resume",
+				"--json",
+				"--ignore-user-config",
+				"--skip-git-repo-check",
+				"-c", "sandbox_mode=read-only",
+				"-c", "approval_policy=never",
+				sessionID,
+				"-",
+			}
+		} else {
+			args = []string{
+				"exec",
+				"--json",
+				"--ignore-user-config",
+				"--cd", m.WorkspaceRoot,
+				"--skip-git-repo-check",
+				"-s", "read-only",
+				"-c", "approval_policy=never",
+				"-",
+			}
 		}
 		stdout, stderr, runErr := runner.Run(runCtx, m.WorkspaceRoot, nil, prompt, binary, args...)
 		if runErr != nil {
+			if resumed {
+				m.resetSession()
+			}
 			return nil, formatRunnerError(agent, runErr, stderr)
 		}
-		text, usage = parseCodexOutput(stdout)
+		var newSessionID string
+		text, usage, newSessionID = parseCodexOutput(stdout)
+		rawUsage := normalizeUsageTotal(usage)
+		m.mu.Lock()
+		if newSessionID != "" {
+			m.sessionID = newSessionID
+		}
+		m.prevUsage = rawUsage
+		m.mu.Unlock()
+		if resumed {
+			usage = usageDelta(rawUsage, prevUsage)
+		} else {
+			usage = rawUsage
+		}
 
 	case "agy":
 		timeoutSec := int(math.Ceil(timeout.Seconds()))
@@ -202,6 +294,9 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 			"--disable-slash-commands",
 			"--print-timeout", fmt.Sprintf("%ds", timeoutSec),
 			"--input-format", "stream-json",
+		}
+		if resumed {
+			args = append(args, "--conversation", sessionID)
 		}
 		payload := struct {
 			Event   string `json:"event"`
@@ -218,17 +313,34 @@ func (m *CLIAgentModel) DoGenerate(ctx context.Context, params provider.Generate
 		}
 		stdout, stderr, runErr := runner.Run(runCtx, m.WorkspaceRoot, nil, string(stdinBytes)+"\n", binary, args...)
 		if runErr != nil {
+			if resumed {
+				m.resetSession()
+			}
 			return nil, formatRunnerError(agent, runErr, stderr)
 		}
-		text, usage, err = parseAgyOutput(stdout)
+		var newSessionID string
+		text, usage, newSessionID, err = parseAgyOutput(stdout)
 		if err != nil {
+			if resumed {
+				m.resetSession()
+			}
 			return nil, err
+		}
+		rawUsage := normalizeUsageTotal(usage)
+		m.mu.Lock()
+		if newSessionID != "" {
+			m.sessionID = newSessionID
+		}
+		m.prevUsage = rawUsage
+		m.mu.Unlock()
+		if resumed {
+			usage = usageDelta(rawUsage, prevUsage)
+		} else {
+			usage = rawUsage
 		}
 	}
 
-	if usage.TotalTokens == 0 && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
-		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
-	}
+	usage = normalizeUsageTotal(usage)
 
 	return &provider.GenerateResult{
 		Text:         text,
@@ -279,17 +391,18 @@ func formatRunnerError(agent string, err error, stderr string) error {
 	return fmt.Errorf("cli agent %s failed: %w", agent, err)
 }
 
-func parseClaudeOutput(stdout string) (string, provider.Usage) {
+func parseClaudeOutput(stdout string) (string, provider.Usage, string) {
 	var parsed struct {
-		Result string `json:"result"`
-		Usage  *struct {
+		Result    string `json:"result"`
+		SessionID string `json:"session_id"`
+		Usage     *struct {
 			InputTokens  int `json:"input_tokens"`
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
 	}
 	trimmed := strings.TrimSpace(stdout)
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
-		return trimmed, provider.Usage{}
+		return trimmed, provider.Usage{}, ""
 	}
 	var usage provider.Usage
 	if parsed.Usage != nil {
@@ -297,15 +410,16 @@ func parseClaudeOutput(stdout string) (string, provider.Usage) {
 		usage.OutputTokens = parsed.Usage.OutputTokens
 	}
 	if parsed.Result != "" {
-		return parsed.Result, usage
+		return parsed.Result, usage, parsed.SessionID
 	}
-	return trimmed, usage
+	return trimmed, usage, parsed.SessionID
 }
 
-func parseCodexOutput(stdout string) (string, provider.Usage) {
+func parseCodexOutput(stdout string) (string, provider.Usage, string) {
 	var (
 		lastText string
 		usage    provider.Usage
+		threadID string
 	)
 	for _, line := range strings.Split(stdout, "\n") {
 		line = strings.TrimSpace(line)
@@ -313,8 +427,9 @@ func parseCodexOutput(stdout string) (string, provider.Usage) {
 			continue
 		}
 		var evt struct {
-			Type string `json:"type"`
-			Item *struct {
+			Type     string `json:"type"`
+			ThreadID string `json:"thread_id"`
+			Item     *struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"item"`
@@ -326,6 +441,9 @@ func parseCodexOutput(stdout string) (string, provider.Usage) {
 		if err := json.Unmarshal([]byte(line), &evt); err != nil {
 			continue
 		}
+		if evt.Type == "thread.started" && evt.ThreadID != "" {
+			threadID = evt.ThreadID
+		}
 		if evt.Type == "item.completed" && evt.Item != nil && evt.Item.Type == "agent_message" {
 			lastText = evt.Item.Text
 		}
@@ -334,15 +452,16 @@ func parseCodexOutput(stdout string) (string, provider.Usage) {
 			usage.OutputTokens = evt.Usage.OutputTokens
 		}
 	}
-	return lastText, usage
+	return lastText, usage, threadID
 }
 
-func parseAgyOutput(stdout string) (string, provider.Usage, error) {
+func parseAgyOutput(stdout string) (string, provider.Usage, string, error) {
 	var (
 		deltaBuf     strings.Builder
 		resultStatus string
 		resultResp   string
 		usage        provider.Usage
+		convID       string
 	)
 	for _, line := range strings.Split(stdout, "\n") {
 		line = strings.TrimSpace(line)
@@ -350,16 +469,18 @@ func parseAgyOutput(stdout string) (string, provider.Usage, error) {
 			continue
 		}
 		var evt struct {
-			Type       string `json:"type"`
-			Event      string `json:"event"`
-			StepUpdate *struct {
+			Type           string `json:"type"`
+			Event          string `json:"event"`
+			ConversationID string `json:"conversation_id"`
+			StepUpdate     *struct {
 				StepType  string `json:"step_type"`
 				TextDelta string `json:"text_delta"`
 			} `json:"step_update"`
 			Result *struct {
-				Status   string `json:"status"`
-				Response string `json:"response"`
-				Usage    *struct {
+				Status         string `json:"status"`
+				Response       string `json:"response"`
+				ConversationID string `json:"conversation_id"`
+				Usage          *struct {
 					InputTokens  int `json:"input_tokens"`
 					OutputTokens int `json:"output_tokens"`
 				} `json:"usage"`
@@ -368,12 +489,18 @@ func parseAgyOutput(stdout string) (string, provider.Usage, error) {
 		if err := json.Unmarshal([]byte(line), &evt); err != nil {
 			continue
 		}
+		if evt.ConversationID != "" {
+			convID = evt.ConversationID
+		}
 		if evt.StepUpdate != nil && evt.StepUpdate.StepType == "agent_response" {
 			deltaBuf.WriteString(evt.StepUpdate.TextDelta)
 		}
 		if evt.Result != nil {
 			resultStatus = evt.Result.Status
 			resultResp = evt.Result.Response
+			if evt.Result.ConversationID != "" {
+				convID = evt.Result.ConversationID
+			}
 			if evt.Result.Usage != nil {
 				usage.InputTokens = evt.Result.Usage.InputTokens
 				usage.OutputTokens = evt.Result.Usage.OutputTokens
@@ -381,10 +508,10 @@ func parseAgyOutput(stdout string) (string, provider.Usage, error) {
 		}
 	}
 	if resultStatus != "SUCCESS" {
-		return "", usage, fmt.Errorf("cli agent agy returned non-SUCCESS status %q", resultStatus)
+		return "", usage, convID, fmt.Errorf("cli agent agy returned non-SUCCESS status %q", resultStatus)
 	}
 	if deltaBuf.Len() > 0 {
-		return deltaBuf.String(), usage, nil
+		return deltaBuf.String(), usage, convID, nil
 	}
-	return resultResp, usage, nil
+	return resultResp, usage, convID, nil
 }

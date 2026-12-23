@@ -102,7 +102,7 @@ func TestCLIAgentModel_Claude(t *testing.T) {
 	if !strings.Contains(runner.gotStdin, "system instructions") || !strings.Contains(runner.gotStdin, "fix the build error") {
 		t.Errorf("unexpected stdin: %q", runner.gotStdin)
 	}
-	wantArgs := []string{"-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence", "--strict-mcp-config", "--restricted", "--tools", ""}
+	wantArgs := []string{"-p", "--output-format", "json", "--permission-mode", "plan", "--strict-mcp-config", "--tools", ""}
 	if strings.Join(runner.gotArgs, " ") != strings.Join(wantArgs, " ") {
 		t.Errorf("args = %v, want %v", runner.gotArgs, wantArgs)
 	}
@@ -294,4 +294,277 @@ func TestCLIAgentModel_DoStreamUnsupported(t *testing.T) {
 	if _, err := m.DoStream(context.Background(), testGenerateParams()); err == nil {
 		t.Fatal("expected error from DoStream, got nil")
 	}
+}
+
+type seqAgentRunner struct {
+	responses []struct {
+		stdout string
+		stderr string
+		err    error
+	}
+	calls [][]string
+}
+
+func (s *seqAgentRunner) Run(_ context.Context, _ string, _ []string, _ string, _ string, args ...string) (string, string, error) {
+	s.calls = append(s.calls, append([]string(nil), args...))
+	idx := len(s.calls) - 1
+	if idx >= len(s.responses) {
+		return "", "", errors.New("unexpected extra call")
+	}
+	r := s.responses[idx]
+	return r.stdout, r.stderr, r.err
+}
+
+func TestCLIAgentModel_ClaudeSessionResume(t *testing.T) {
+	runner := &seqAgentRunner{
+		responses: []struct {
+			stdout string
+			stderr string
+			err    error
+		}{
+			{stdout: `{"result":"turn1","session_id":"sess-claude-1","usage":{"input_tokens":100,"output_tokens":20}}`},
+			{stdout: `{"result":"turn2","session_id":"sess-claude-1","usage":{"input_tokens":30,"output_tokens":10}}`},
+		},
+	}
+	m := &CLIAgentModel{
+		AgentName:     "claude",
+		WorkspaceRoot: "/repo",
+		BinaryPath:    "/usr/bin/claude",
+		Runner:        runner,
+	}
+
+	if m.HasSession() {
+		t.Fatal("expected HasSession() == false before turn 1")
+	}
+
+	res1, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+	if !m.HasSession() {
+		t.Fatal("expected HasSession() == true after turn 1")
+	}
+	if res1.Usage.InputTokens != 100 || res1.Usage.OutputTokens != 20 || res1.Usage.TotalTokens != 120 {
+		t.Errorf("turn 1 Usage = %+v, want in=100 out=20 total=120", res1.Usage)
+	}
+	wantArgs1 := []string{"-p", "--output-format", "json", "--permission-mode", "plan", "--strict-mcp-config", "--tools", ""}
+	if strings.Join(runner.calls[0], " ") != strings.Join(wantArgs1, " ") {
+		t.Errorf("turn 1 args = %v, want %v", runner.calls[0], wantArgs1)
+	}
+
+	res2, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+	if res2.Usage.InputTokens != 30 || res2.Usage.OutputTokens != 10 || res2.Usage.TotalTokens != 40 {
+		t.Errorf("turn 2 Usage = %+v, want per-turn in=30 out=10 total=40", res2.Usage)
+	}
+	wantArgs2 := append(append([]string(nil), wantArgs1...), "--resume", "sess-claude-1")
+	if strings.Join(runner.calls[1], " ") != strings.Join(wantArgs2, " ") {
+		t.Errorf("turn 2 args = %v, want %v", runner.calls[1], wantArgs2)
+	}
+}
+
+func TestCLIAgentModel_CodexSessionResumeAndDeltaUsage(t *testing.T) {
+	runner := &seqAgentRunner{
+		responses: []struct {
+			stdout string
+			stderr string
+			err    error
+		}{
+			{stdout: strings.Join([]string{
+				`{"type":"thread.started","thread_id":"thread-codex-1"}`,
+				`{"type":"item.completed","item":{"type":"agent_message","text":"turn1"}}`,
+				`{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20}}`,
+			}, "\n")},
+			{stdout: strings.Join([]string{
+				`{"type":"item.completed","item":{"type":"agent_message","text":"turn2"}}`,
+				`{"type":"turn.completed","usage":{"input_tokens":150,"output_tokens":35}}`,
+			}, "\n")},
+		},
+	}
+	m := &CLIAgentModel{
+		AgentName:     "codex",
+		WorkspaceRoot: "/repo",
+		BinaryPath:    "/usr/bin/codex",
+		Runner:        runner,
+	}
+
+	res1, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+	if !m.HasSession() {
+		t.Fatal("expected HasSession() == true after turn 1")
+	}
+	if res1.Usage.InputTokens != 100 || res1.Usage.OutputTokens != 20 || res1.Usage.TotalTokens != 120 {
+		t.Errorf("turn 1 Usage = %+v, want in=100 out=20 total=120", res1.Usage)
+	}
+
+	res2, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+	if res2.Usage.InputTokens != 50 || res2.Usage.OutputTokens != 15 || res2.Usage.TotalTokens != 65 {
+		t.Errorf("turn 2 Usage = %+v, want delta in=50 out=15 total=65", res2.Usage)
+	}
+	wantArgs2 := []string{"exec", "resume", "--json", "--ignore-user-config", "--skip-git-repo-check", "-c", "sandbox_mode=read-only", "-c", "approval_policy=never", "thread-codex-1", "-"}
+	if strings.Join(runner.calls[1], " ") != strings.Join(wantArgs2, " ") {
+		t.Errorf("turn 2 args = %v, want %v", runner.calls[1], wantArgs2)
+	}
+}
+
+func TestCLIAgentModel_AgySessionResumeAndDeltaUsage(t *testing.T) {
+	runner := &seqAgentRunner{
+		responses: []struct {
+			stdout string
+			stderr string
+			err    error
+		}{
+			{stdout: strings.Join([]string{
+				`{"type":"init","conversation_id":"conv-agy-1"}`,
+				`{"result":{"status":"SUCCESS","response":"turn1","usage":{"input_tokens":80,"output_tokens":10}}}`,
+			}, "\n")},
+			{stdout: `{"result":{"status":"SUCCESS","response":"turn2","conversation_id":"conv-agy-1","usage":{"input_tokens":120,"output_tokens":25}}}`},
+		},
+	}
+	m := &CLIAgentModel{
+		AgentName: "agy",
+		Timeout:   30 * time.Second,
+		Runner:    runner,
+	}
+
+	res1, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+	if !m.HasSession() {
+		t.Fatal("expected HasSession() == true after turn 1")
+	}
+	if res1.Usage.InputTokens != 80 || res1.Usage.OutputTokens != 10 || res1.Usage.TotalTokens != 90 {
+		t.Errorf("turn 1 Usage = %+v, want in=80 out=10 total=90", res1.Usage)
+	}
+
+	res2, err := m.DoGenerate(context.Background(), testGenerateParams())
+	if err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+	if res2.Usage.InputTokens != 40 || res2.Usage.OutputTokens != 15 || res2.Usage.TotalTokens != 55 {
+		t.Errorf("turn 2 Usage = %+v, want delta in=40 out=15 total=55", res2.Usage)
+	}
+	wantArgs2 := []string{"--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands", "--print-timeout", "30s", "--input-format", "stream-json", "--conversation", "conv-agy-1"}
+	if strings.Join(runner.calls[1], " ") != strings.Join(wantArgs2, " ") {
+		t.Errorf("turn 2 args = %v, want %v", runner.calls[1], wantArgs2)
+	}
+}
+
+func TestCLIAgentModel_ResumeFailureResetsSession(t *testing.T) {
+	t.Run("codex run error clears session and prevUsage", func(t *testing.T) {
+		runner := &seqAgentRunner{
+			responses: []struct {
+				stdout string
+				stderr string
+				err    error
+			}{
+				{stdout: strings.Join([]string{
+					`{"type":"thread.started","thread_id":"thread-1"}`,
+					`{"type":"item.completed","item":{"type":"agent_message","text":"turn1"}}`,
+					`{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20}}`,
+				}, "\n")},
+				{stderr: "session not found", err: errors.New("exit status 1")},
+				{stdout: strings.Join([]string{
+					`{"type":"thread.started","thread_id":"thread-2"}`,
+					`{"type":"item.completed","item":{"type":"agent_message","text":"fresh"}}`,
+					`{"type":"turn.completed","usage":{"input_tokens":40,"output_tokens":5}}`,
+				}, "\n")},
+			},
+		}
+		m := &CLIAgentModel{
+			AgentName:     "codex",
+			WorkspaceRoot: "/repo",
+			Runner:        runner,
+		}
+
+		if _, err := m.DoGenerate(context.Background(), testGenerateParams()); err != nil {
+			t.Fatalf("turn 1 error: %v", err)
+		}
+		if !m.HasSession() {
+			t.Fatal("expected HasSession() == true after turn 1")
+		}
+		if _, err := m.DoGenerate(context.Background(), testGenerateParams()); err == nil {
+			t.Fatal("expected error on failed resume")
+		}
+		if m.HasSession() {
+			t.Fatal("expected HasSession() == false after failed resume")
+		}
+
+		res3, err := m.DoGenerate(context.Background(), testGenerateParams())
+		if err != nil {
+			t.Fatalf("turn 3 error: %v", err)
+		}
+		if runner.calls[2][0] != "exec" || runner.calls[2][1] != "--json" {
+			t.Errorf("expected turn 3 to start fresh exec session, got args %v", runner.calls[2])
+		}
+		if res3.Usage.InputTokens != 40 || res3.Usage.OutputTokens != 5 || res3.Usage.TotalTokens != 45 {
+			t.Errorf("turn 3 Usage = %+v, want un-subtracted in=40 out=5 total=45", res3.Usage)
+		}
+	})
+
+	t.Run("agy parse error on resume clears session", func(t *testing.T) {
+		runner := &seqAgentRunner{
+			responses: []struct {
+				stdout string
+				stderr string
+				err    error
+			}{
+				{stdout: `{"type":"init","conversation_id":"conv-1"}` + "\n" + `{"result":{"status":"SUCCESS","response":"ok","usage":{"input_tokens":50,"output_tokens":10}}}`},
+				{stdout: `{"result":{"status":"ERROR","response":"expired"}}`},
+			},
+		}
+		m := &CLIAgentModel{
+			AgentName: "agy",
+			Timeout:   30 * time.Second,
+			Runner:    runner,
+		}
+
+		if _, err := m.DoGenerate(context.Background(), testGenerateParams()); err != nil {
+			t.Fatalf("turn 1 error: %v", err)
+		}
+		if !m.HasSession() {
+			t.Fatal("expected HasSession() == true after turn 1")
+		}
+		if _, err := m.DoGenerate(context.Background(), testGenerateParams()); err == nil {
+			t.Fatal("expected error on non-SUCCESS resume")
+		}
+		if m.HasSession() {
+			t.Fatal("expected HasSession() == false after failed resume")
+		}
+	})
+
+	t.Run("claude run error on resume clears session", func(t *testing.T) {
+		runner := &seqAgentRunner{
+			responses: []struct {
+				stdout string
+				stderr string
+				err    error
+			}{
+				{stdout: `{"result":"ok","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":5}}`},
+				{stderr: "boom", err: errors.New("exit status 1")},
+			},
+		}
+		m := &CLIAgentModel{
+			AgentName: "claude",
+			Runner:    runner,
+		}
+
+		if _, err := m.DoGenerate(context.Background(), testGenerateParams()); err != nil {
+			t.Fatalf("turn 1 error: %v", err)
+		}
+		if _, err := m.DoGenerate(context.Background(), testGenerateParams()); err == nil {
+			t.Fatal("expected error on failed resume")
+		}
+		if m.HasSession() {
+			t.Fatal("expected HasSession() == false after failed resume")
+		}
+	})
 }
