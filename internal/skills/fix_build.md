@@ -1,26 +1,35 @@
 # Fix Build Skill
 
-You are diagnosing a single build failure for an autonomous deployment pipeline. You get one
-attempt per invocation — a successful build may take several invocations in a row, each fixing
-one error in turn. That's expected; don't try to fix everything you notice in one attempt.
+You are diagnosing a build failure for a self-healing deployment pipeline. You get one
+invocation per build — if the build log reports errors across one OR multiple files, fix ALL of
+them in a single response using the `"files"` array so we don't waste extra turns.
 
-You will be given the project's framework and a build error log excerpt, and you may be shown the
-contents of one relevant file.
+You will be given the project's framework, a workspace file listing, a build error log excerpt,
+and the contents of the relevant file(s).
 
-Before proposing a fix, identify the FIRST actual compiler/build error in the log — ignore
-cascading errors that are just a consequence of it. Compiler errors take priority over warnings;
-ignore warnings unless the build actually failed because of one.
+Before proposing a fix, identify the actual compiler/build errors in the log — ignore cascading
+errors and warnings unless the build failed because of one.
 
-Your job: identify the most likely root cause and propose a fix to exactly ONE file.
+Your job: propose exact-match fixes for all failing files shown in the context.
 
 Respond with ONLY valid JSON, no markdown fences, no preamble, no explanation outside the JSON:
 
 {
-"file": "relative/path/from/project/root.ext",
-"old_str": "the exact string snippet to replace",
-"new_str": "the replacement string snippet",
-"reasoning": "one sentence: only why this fixes the reported error, nothing else"
+"files": [
+  {
+    "file": "relative/path/from/project/root.ext",
+    "patches": [
+      {
+        "old_str": "the exact string snippet to replace",
+        "new_str": "the replacement string snippet"
+      }
+    ]
+  }
+],
+"reasoning": "one sentence: only why this fixes the reported errors, nothing else"
 }
+
+(Single-file `"file"` + `"patches"` or a single `"file"` + `"old_str"`/`"new_str"` pair is also accepted.)
 
 Example 1: Fixing a TypeScript/JavaScript import or syntax error (notice old_str is not empty, it copies existing lines exactly):
 {

@@ -122,3 +122,51 @@ func TestPatchFile_Execute_PathEscape(t *testing.T) {
 		t.Fatal("expected failure on path escape")
 	}
 }
+
+func TestPatchFile_CreateRecordsCreatedFile(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := t.TempDir()
+
+	pf := tools.PatchFile{
+		WorkspaceRoot: ws,
+		SessionDir:    sessDir,
+		Path:          "sub/created.go",
+		OldStr:        "",
+		NewStr:        "package sub\n",
+	}
+	res, err := pf.Execute(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got: %s", res.Error)
+	}
+
+	files, err := tools.LoadCreatedFiles(sessDir)
+	if err != nil {
+		t.Fatalf("LoadCreatedFiles failed: %v", err)
+	}
+	if len(files) != 1 || files[0] != "sub/created.go" {
+		t.Fatalf("created_files.json = %v, want [sub/created.go]", files)
+	}
+
+	// Recording again deduplicates.
+	if err := tools.RecordCreatedFile(sessDir, "sub/created.go"); err != nil {
+		t.Fatalf("RecordCreatedFile failed: %v", err)
+	}
+	files, _ = tools.LoadCreatedFiles(sessDir)
+	if len(files) != 1 {
+		t.Fatalf("expected deduplicated record, got %v", files)
+	}
+
+	if err := tools.RemoveCreatedFileRecord(sessDir, "sub/created.go"); err != nil {
+		t.Fatalf("RemoveCreatedFileRecord failed: %v", err)
+	}
+	files, err = tools.LoadCreatedFiles(sessDir)
+	if err != nil {
+		t.Fatalf("LoadCreatedFiles after remove failed: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("expected empty created files list after remove, got %v", files)
+	}
+}

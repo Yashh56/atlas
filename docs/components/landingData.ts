@@ -94,6 +94,12 @@ export const STACK_CATEGORIES = [
   },
 ] as const;
 
+export const CODING_AGENTS = [
+  { name: "Claude Code", iconClass: "devicon-claudecode-original colored" },
+  { name: "Codex", iconClass: "devicon-codex-plain colored" },
+  { name: "Antigravity", iconClass: "devicon-antigravity-plain colored" },
+] as const;
+
 export const FAQ_ITEMS = [
   {
     question: "When does Atlas use AI?",
@@ -103,7 +109,7 @@ export const FAQ_ITEMS = [
   {
     question: "Which model providers can Atlas use?",
     answer:
-      "Atlas supports Anthropic, OpenAI, Google Gemini, Mistral, Groq, xAI, and local offline models via Ollama.",
+      "Atlas supports Anthropic, OpenAI, Google Gemini, Mistral, Groq, xAI (grok), local offline models via Ollama (local), zero-API-key coding-agent CLIs (--agent claude, codex, or agy), and deployments without an LLM API key (--model none).",
   },
   {
     question: "How does Atlas handle monorepos?",

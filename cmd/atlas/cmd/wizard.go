@@ -287,6 +287,14 @@ func (m *wizardModel) updateModelSelect(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.selectedModel == "none" {
 					return m, func() tea.Msg { return advanceStepMsg{} }
 				}
+				if strings.HasPrefix(m.selectedModel, "cli:") {
+					agentName := strings.TrimPrefix(m.selectedModel, "cli:")
+					if !strings.Contains(i.desc, "✓") {
+						m.err = fmt.Errorf("CLI agent %q not found on PATH — install it first or choose another option", agentName)
+						return m, tea.Quit
+					}
+					return m, func() tea.Msg { return advanceStepMsg{} }
+				}
 				if m.selectedModel == "local" {
 					m.step = stepLocalModelLoading
 					return m, fetchLocalModelsCmd()
@@ -453,6 +461,25 @@ func (i item) FilterValue() string { return i.title }
 func createModelList(store *credentials.Store) list.Model {
 	items := []list.Item{
 		item{title: "none", desc: "Deploy without AI self-healing (no API key needed)"},
+	}
+
+	cliAgents := []struct {
+		name  string
+		label string
+	}{
+		{name: "claude", label: "Claude Code CLI agent"},
+		{name: "codex", label: "Codex CLI agent"},
+		{name: "agy", label: "Antigravity CLI agent"},
+	}
+	for _, a := range cliAgents {
+		status := "✗ CLI not found"
+		if _, err := exec.LookPath(a.name); err == nil {
+			status = "✓ CLI detected, no API key needed"
+		}
+		items = append(items, item{
+			title: "cli:" + a.name,
+			desc:  fmt.Sprintf("%s (%s)", a.label, status),
+		})
 	}
 
 	for _, p := range llmProviderEnvVars {

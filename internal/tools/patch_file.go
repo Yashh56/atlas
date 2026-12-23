@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,92 @@ import (
 
 	"github.com/Yashh56/atlas/internal/session"
 )
+
+const createdFilesRecordName = "created_files.json"
+
+// LoadCreatedFiles returns the workspace-relative paths of files created in sessDir.
+// It returns nil, nil if no recovery record exists yet.
+func LoadCreatedFiles(sessDir string) ([]string, error) {
+	if sessDir == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(filepath.Join(sessDir, createdFilesRecordName))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	if err := json.Unmarshal(data, &files); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+func saveCreatedFiles(sessDir string, files []string) error {
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(files, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(sessDir, createdFilesRecordName), data, 0o644)
+}
+
+// RecordCreatedFile durably records a newly created workspace-relative path in sessDir.
+func RecordCreatedFile(sessDir, rel string) error {
+	if sessDir == "" {
+		return nil
+	}
+	norm := filepath.ToSlash(filepath.Clean(rel))
+	files, err := LoadCreatedFiles(sessDir)
+	if err != nil {
+		return err
+	}
+	for _, existing := range files {
+		if existing == norm {
+			return nil
+		}
+	}
+	files = append(files, norm)
+	return saveCreatedFiles(sessDir, files)
+}
+
+// RemoveCreatedFileRecord removes rel from the session's created-file recovery record.
+func RemoveCreatedFileRecord(sessDir, rel string) error {
+	if sessDir == "" {
+		return nil
+	}
+	norm := filepath.ToSlash(filepath.Clean(rel))
+	files, err := LoadCreatedFiles(sessDir)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	filtered := make([]string, 0, len(files))
+	removed := false
+	for _, existing := range files {
+		if existing == norm {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, existing)
+	}
+	if !removed {
+		return nil
+	}
+	if len(filtered) == 0 {
+		if err := os.Remove(filepath.Join(sessDir, createdFilesRecordName)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return saveCreatedFiles(sessDir, filtered)
+}
 
 // PatchFile is a tool that writes content to a file by replacing an exact
 // string match. It prevents path traversal out of the workspace root.
@@ -49,6 +136,15 @@ func (p PatchFile) Execute(ctx context.Context, _ *session.Session) (ToolResult,
 					Error:    fmt.Sprintf("creating directories for %s: %v", p.Path, err),
 					Duration: time.Since(start),
 				}, nil
+			}
+			if p.SessionDir != "" {
+				if recErr := RecordCreatedFile(p.SessionDir, filepath.ToSlash(rel)); recErr != nil {
+					return ToolResult{
+						Success:  false,
+						Error:    fmt.Sprintf("recording created file %s: %v", p.Path, recErr),
+						Duration: time.Since(start),
+					}, nil
+				}
 			}
 			if writeErr := os.WriteFile(targetPath, []byte(p.NewStr), 0o644); writeErr != nil {
 				return ToolResult{

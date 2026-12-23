@@ -10,12 +10,13 @@ import (
 
 // ToolResult holds the outcome of a single tool execution.
 type ToolResult struct {
-	Success    bool
-	Output     string
-	Error      string
-	Duration   time.Duration
-	TokenUsage *TokenUsage
-	TargetFile string // the file the tool tried to modify (set by FixCode even on failure)
+	Success          bool
+	Output           string
+	Error            string
+	Duration         time.Duration
+	TokenUsage       *TokenUsage
+	TargetFile       string // the file the tool tried to modify (set by FixCode even on failure)
+	RecoveryRequired bool   // set when rollback failed and automatic repair must halt
 }
 
 // TokenUsage tracks LLM usage for a tool execution.

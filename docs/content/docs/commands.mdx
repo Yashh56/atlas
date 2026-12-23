@@ -26,6 +26,7 @@ atlas [path] [flags]
 | `--dir <path>` | Target subdirectory within a monorepo (e.g. `apps/web`) |
 | `--workspace <name>` | Target package name within a monorepo (e.g. `web` or `@myorg/web`) |
 | `--model <name>` | LLM provider or model for `FixCode` (e.g., `anthropic`, `groq`, or `none` to disable AI self-healing; optional) |
+| `--agent <name>` | External coding-agent CLI for read-only `FixCode` diagnosis (`claude`, `codex`, `agy`; cannot be combined with `--model`) |
 | `--action <mode>` | Action mode: `build`, `test`, `deploy`, `test-and-deploy` (optional) |
 | `--provider <name>` | Deployment provider: `vercel`, `render`, `netlify`, `railway` (optional; `fly` is planned for v0.3.0) |
 | `--output-dir <path>` | Manually specify the static output directory for deployment (optional) |

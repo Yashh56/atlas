@@ -250,3 +250,61 @@ func TestLoadProject_ActionValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadProject_AgentValidation(t *testing.T) {
+	validAgents := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "claude", want: "claude"},
+		{in: "codex", want: "codex"},
+		{in: "agy", want: "agy"},
+		{in: " CLAUDE ", want: "claude"},
+		{in: "Agy", want: "agy"},
+	}
+
+	for _, tc := range validAgents {
+		name := tc.in
+		if name == "" {
+			name = "empty"
+		}
+		t.Run("valid_"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			content := "provider: vercel\n"
+			if tc.in != "" {
+				content += "agent: \"" + tc.in + "\"\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := LoadProject(dir)
+			if err != nil {
+				t.Fatalf("expected valid agent %q to succeed, got error: %v", tc.in, err)
+			}
+			if cfg.Agent != tc.want {
+				t.Errorf("Agent = %q, want %q", cfg.Agent, tc.want)
+			}
+		})
+	}
+
+	invalidAgents := []string{"openai", "cursor", "invalid"}
+	for _, agent := range invalidAgents {
+		t.Run("invalid_"+agent, func(t *testing.T) {
+			dir := t.TempDir()
+			content := "agent: " + agent + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := LoadProject(dir)
+			if err == nil {
+				t.Fatalf("expected error for invalid agent %q, got nil", agent)
+			}
+			if !strings.Contains(err.Error(), "invalid agent") {
+				t.Errorf("expected error mentioning invalid agent, got: %v", err)
+			}
+		})
+	}
+}

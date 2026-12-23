@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -28,8 +29,6 @@ import (
 	"github.com/Yashh56/atlas/internal/tools"
 	"github.com/Yashh56/atlas/internal/workspace"
 )
-
-
 
 var (
 	styleCheck = cliutil.IconSuccess
@@ -57,6 +56,7 @@ func (a Action) IsDeploy() bool {
 type RunOptions struct {
 	AllowDirty     bool
 	ModelOverride  string
+	AgentOverride  string
 	Action         Action
 	IsInteractive  bool
 	NonInteractive bool
@@ -280,7 +280,20 @@ func executeSetup(ctx context.Context, workspacePath, providerName string, opts 
 		fmt.Printf("%s Could not open credential store: %v — continuing without it\n\n", styleWarn, storeErr)
 	}
 
-	if strings.EqualFold(opts.ModelOverride, "none") {
+	if opts.AgentOverride != "" {
+		if opts.ModelOverride != "" {
+			err = fmt.Errorf("cannot combine --agent and --model")
+			return
+		}
+		llmModel, err = llm.ResolveCLIAgent(opts.AgentOverride, ws.Root)
+		if err != nil {
+			err = fmt.Errorf("orchestrator: resolving CLI agent: %w", err)
+			return
+		}
+		if !opts.JSONMode {
+			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", llmModel.ModelID()))
+		}
+	} else if strings.EqualFold(opts.ModelOverride, "none") {
 		llmModel = nil
 		if !opts.JSONMode {
 			fmt.Printf("%s\n\n", cliutil.FormatSuccess("Model", "none (AI self-healing disabled)"))
@@ -601,23 +614,67 @@ func NormalizeErrorSignature(raw string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// revertBackups restores any files snapshotted in the session backups directory.
-func revertBackups(wsRoot, sessDir string) {
+// revertBackups restores any files snapshotted in the session backups directory
+// and removes any newly created files recorded during the session.
+func revertBackups(wsRoot, sessDir string) error {
+	var errs []error
 	backupDir := filepath.Join(sessDir, "backups")
 	if _, err := os.Stat(backupDir); err == nil {
-		filepath.Walk(backupDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
+		if walkErr := filepath.Walk(backupDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				errs = append(errs, fmt.Errorf("walk backup %s: %w", path, err))
 				return nil
 			}
-			rel, _ := filepath.Rel(backupDir, path)
-			targetPath := filepath.Join(wsRoot, rel)
-			bytes, err := os.ReadFile(path)
-			if err == nil {
-				_ = os.WriteFile(targetPath, bytes, info.Mode())
+			if info.IsDir() {
+				return nil
+			}
+			rel, relErr := filepath.Rel(backupDir, path)
+			if relErr != nil {
+				errs = append(errs, fmt.Errorf("relative path for backup %s: %w", path, relErr))
+				return nil
+			}
+			targetPath, _, pathErr := tools.ResolveWorkspacePath(wsRoot, rel)
+			if pathErr != nil {
+				errs = append(errs, fmt.Errorf("invalid backup path %s: %w", rel, pathErr))
+				return nil
+			}
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				errs = append(errs, fmt.Errorf("read backup %s: %w", rel, readErr))
+				return nil
+			}
+			if writeErr := os.WriteFile(targetPath, data, info.Mode()); writeErr != nil {
+				errs = append(errs, fmt.Errorf("restore %s: %w", rel, writeErr))
 			}
 			return nil
-		})
+		}); walkErr != nil {
+			errs = append(errs, fmt.Errorf("walk backups: %w", walkErr))
+		}
+	} else if !os.IsNotExist(err) {
+		errs = append(errs, fmt.Errorf("stat backups: %w", err))
 	}
+
+	created, loadErr := tools.LoadCreatedFiles(sessDir)
+	if loadErr != nil {
+		errs = append(errs, fmt.Errorf("load created files record: %w", loadErr))
+	} else {
+		for _, rel := range created {
+			targetPath, _, pathErr := tools.ResolveWorkspacePath(wsRoot, rel)
+			if pathErr != nil {
+				errs = append(errs, fmt.Errorf("invalid created file path %s: %w", rel, pathErr))
+				continue
+			}
+			if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("remove created file %s: %w", rel, err))
+				continue
+			}
+			if recErr := tools.RemoveCreatedFileRecord(sessDir, rel); recErr != nil {
+				errs = append(errs, fmt.Errorf("remove created file record %s: %w", rel, recErr))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 func executeBuildLoop(
@@ -723,7 +780,9 @@ func executeBuildLoop(
 			if !opts.JSONMode {
 				fmt.Printf("%s Exhausted total build limit (%d attempts). Escalating and reverting changes...\n", styleArrow, maxTotalBuildAttempts)
 			}
-			revertBackups(ws.Root, sessDir)
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
 			return fmt.Errorf("build failed and reached maximum total build attempts (%d)", maxTotalBuildAttempts)
@@ -763,7 +822,9 @@ func executeBuildLoop(
 		}
 
 		if ctx.Err() != nil {
-			revertBackups(ws.Root, sessDir)
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
 			return ctx.Err()
 		}
 
@@ -900,7 +961,9 @@ func executeBuildLoop(
 			if !opts.JSONMode {
 				fmt.Printf("%s Build error unchanged after patch (stuck loop detected). Reverting and escalating...\n", styleWarn)
 			}
-			revertBackups(ws.Root, sessDir)
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
 			return fmt.Errorf("build error unchanged after patch (stuck loop detected). reverted using file snapshots")
@@ -926,7 +989,9 @@ func executeBuildLoop(
 		}
 
 		if llmModel == nil {
-			revertBackups(ws.Root, sessDir)
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
 			planner.CurrentStep = "failed"
 			_ = SavePlanner(sessDir, planner)
 			return fmt.Errorf("build failed and no LLM model/API key is configured for automatic fixes (pass --model <provider> or run 'atlas models set <provider>')")
@@ -943,10 +1008,24 @@ func executeBuildLoop(
 			if !opts.JSONMode {
 				fmt.Printf("%s Exhausted retries. Escalating and reverting changes...\n", styleArrow)
 			}
-			revertBackups(ws.Root, sessDir)
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
 			return fmt.Errorf("build failed and exhausted fix attempts. reverted using file snapshots")
+		}
+
+		if totalBuildAttempts >= maxTotalBuildAttempts {
+			if !opts.JSONMode {
+				fmt.Printf("%s Exhausted total build limit (%d attempts). Escalating and reverting changes...\n", styleArrow, maxTotalBuildAttempts)
+			}
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
+			planner.CurrentStep = "escalated"
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("build failed and reached maximum total build attempts (%d)", maxTotalBuildAttempts)
 		}
 
 		// Keep calling the LLM for fixes as long as we haven't burned the hard LLM ceiling.
@@ -961,10 +1040,15 @@ func executeBuildLoop(
 			planner.CurrentStep = "fix_code"
 			_ = SavePlanner(sessDir, planner)
 
+			fixProviderName := providerName
+			if opts.AgentOverride != "" {
+				fixProviderName = "cli:" + strings.ToLower(strings.TrimSpace(opts.AgentOverride))
+			}
+
 			fixTool := tools.FixCode{
 				WorkspaceRoot:    ws.Root,
 				Model:            llmModel,
-				ProviderName:     providerName,
+				ProviderName:     fixProviderName,
 				SessionDir:       sessDir,
 				LastPatchError:   lastPatchError,
 				ForceIncludeFile: forceIncludeFile,
@@ -990,10 +1074,30 @@ func executeBuildLoop(
 				break
 			}
 
+			if fixRes.RecoveryRequired {
+				if !opts.JSONMode {
+					fmt.Printf("  %s Incomplete rollback — stopping automatic repairs: %s\n\n", styleCross, fixRes.Error)
+				}
+				planner.CurrentStep = "recovery_required"
+				_ = SavePlanner(sessDir, planner)
+				return fmt.Errorf("build repair halted because rollback was incomplete (backups preserved): %s", fixRes.Error)
+			}
+
 			// Any fix failure (patch error, LLM error, missing JSON, etc.)
 			// should retry the LLM without moving the build-attempt counter
 			// since the codebase was not modified.
 			lastPatchError = fixRes.Error
+			if strings.Contains(fixRes.Error, "LLM did not return a file to modify") || strings.Contains(fixRes.Error, "model declined to propose a fix") {
+				if !opts.JSONMode {
+					fmt.Printf("  %s Model declined to propose a fix: %s\n\n", styleWarn, fixRes.Error)
+				}
+				if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+					fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+				}
+				planner.CurrentStep = "escalated"
+				_ = SavePlanner(sessDir, planner)
+				return fmt.Errorf("build failed and %s", fixRes.Error)
+			}
 			if fixRes.TargetFile != "" {
 				forceIncludeFile = fixRes.TargetFile
 			}
@@ -1007,7 +1111,9 @@ func executeBuildLoop(
 			if !opts.JSONMode {
 				fmt.Printf("%s Fix attempts exhausted without applying a valid patch. Escalating and reverting...\n", styleWarn)
 			}
-			revertBackups(ws.Root, sessDir)
+			if rbErr := revertBackups(ws.Root, sessDir); rbErr != nil && !opts.JSONMode {
+				fmt.Printf("%s Warning: rollback incomplete: %v\n", styleWarn, rbErr)
+			}
 			planner.CurrentStep = "escalated"
 			_ = SavePlanner(sessDir, planner)
 			return fmt.Errorf("build failed and exhausted fix attempts. reverted using file snapshots")
