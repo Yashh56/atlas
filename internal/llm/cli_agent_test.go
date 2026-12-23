@@ -672,3 +672,110 @@ func TestExecAgentCommandRunner_CancelStopsProcess(t *testing.T) {
 		t.Fatalf("expected cancelled command to stop promptly, took %v", elapsed)
 	}
 }
+
+func TestAgentNameFromBinary(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "claude", want: "claude"},
+		{in: "/usr/local/bin/claude", want: "claude"},
+		{in: `codex.cmd`, want: "codex"},
+		{in: `AGY.EXE`, want: "agy"},
+		{in: "my shim.cmd", want: "my shim"},
+	}
+	for _, tc := range cases {
+		if got := agentNameFromBinary(tc.in); got != tc.want {
+			t.Errorf("agentNameFromBinary(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBuildScopedAgentEnv(t *testing.T) {
+	envToMap := func(env []string) map[string]string {
+		m := make(map[string]string, len(env))
+		for _, entry := range env {
+			k, v, ok := strings.Cut(entry, "=")
+			if ok {
+				m[k] = v
+			}
+		}
+		return m
+	}
+
+	baseEnv := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/dev",
+		"DATABASE_URL=postgres://secret",
+		"VERCEL_TOKEN=v_secret",
+		"GROQ_API_KEY=g_secret",
+		"ANTHROPIC_API_KEY=anth_key",
+		"CLAUDE_CONFIG_DIR=/home/dev/.claude",
+		"OPENAI_API_KEY=oai_key",
+		"CODEX_HOME=/home/dev/.codex",
+		"GEMINI_API_KEY=gem_key",
+		"ANTIGRAVITY_FOO=bar",
+		"path=/old/path",
+	}
+	extra := []string{
+		"PATH=/override/bin",
+		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+	}
+
+	t.Run("claude", func(t *testing.T) {
+		got := envToMap(buildScopedAgentEnv("claude", baseEnv, extra))
+		if got["PATH"] != "/override/bin" {
+			t.Errorf("expected extra PATH override, got %q", got["PATH"])
+		}
+		if _, dup := got["path"]; dup {
+			t.Errorf("expected case-insensitive duplicate path to be overridden, got map %v", got)
+		}
+		if got["HOME"] != "/home/dev" {
+			t.Errorf("expected HOME preserved, got %q", got["HOME"])
+		}
+		if got["ANTHROPIC_API_KEY"] != "anth_key" || got["CLAUDE_CONFIG_DIR"] != "/home/dev/.claude" {
+			t.Errorf("expected claude env vars preserved, got %v", got)
+		}
+		if got["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] != "1" {
+			t.Errorf("expected extra env var set, got %v", got)
+		}
+		for _, forbidden := range []string{"DATABASE_URL", "VERCEL_TOKEN", "GROQ_API_KEY", "OPENAI_API_KEY", "CODEX_HOME", "GEMINI_API_KEY", "ANTIGRAVITY_FOO"} {
+			if _, ok := got[forbidden]; ok {
+				t.Errorf("expected %s to be stripped for claude, got %v", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("codex", func(t *testing.T) {
+		got := envToMap(buildScopedAgentEnv("codex", baseEnv, nil))
+		if got["path"] != "/old/path" || got["HOME"] != "/home/dev" {
+			t.Errorf("expected PATH/HOME preserved (case-insensitive dedup), got %v", got)
+		}
+		if _, dup := got["PATH"]; dup {
+			t.Errorf("expected case-insensitive duplicate PATH to be deduplicated, got %v", got)
+		}
+		if got["OPENAI_API_KEY"] != "oai_key" || got["CODEX_HOME"] != "/home/dev/.codex" {
+			t.Errorf("expected codex env vars preserved, got %v", got)
+		}
+		for _, forbidden := range []string{"DATABASE_URL", "VERCEL_TOKEN", "GROQ_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "GEMINI_API_KEY", "ANTIGRAVITY_FOO"} {
+			if _, ok := got[forbidden]; ok {
+				t.Errorf("expected %s to be stripped for codex, got %v", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("agy", func(t *testing.T) {
+		got := envToMap(buildScopedAgentEnv("agy", baseEnv, nil))
+		if got["HOME"] != "/home/dev" {
+			t.Errorf("expected HOME preserved, got %v", got)
+		}
+		if got["GEMINI_API_KEY"] != "gem_key" || got["ANTIGRAVITY_FOO"] != "bar" {
+			t.Errorf("expected agy env vars preserved, got %v", got)
+		}
+		for _, forbidden := range []string{"DATABASE_URL", "VERCEL_TOKEN", "GROQ_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "CODEX_HOME"} {
+			if _, ok := got[forbidden]; ok {
+				t.Errorf("expected %s to be stripped for agy, got %v", forbidden, got)
+			}
+		}
+	})
+}

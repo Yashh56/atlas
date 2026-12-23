@@ -30,7 +30,7 @@ func (f *fakeLanguageModel) DoGenerate(_ context.Context, params provider.Genera
 		return nil, f.err
 	}
 	f.callCount++
-	
+
 	if f.toolCallCount > 0 && f.callCount <= f.maxToolCalls {
 		return &provider.GenerateResult{
 			ToolCalls: []provider.ToolCall{
@@ -43,7 +43,7 @@ func (f *fakeLanguageModel) DoGenerate(_ context.Context, params provider.Genera
 			FinishReason: provider.FinishToolCalls,
 		}, nil
 	}
-	
+
 	return &provider.GenerateResult{
 		Text:         f.response,
 		FinishReason: provider.FinishStop,
@@ -236,7 +236,6 @@ func TestFixCode_BoundedLoopTermination(t *testing.T) {
 		t.Fatalf("model was called too many times: %d, maxSteps enforcement failed", model.callCount)
 	}
 }
-
 
 func TestFixCode_EmbeddedSkillFallback(t *testing.T) {
 	ws := t.TempDir()
@@ -1059,5 +1058,104 @@ func TestFixCode_SkipsSymlinkSiblingContext(t *testing.T) {
 	}
 	if !strings.Contains(promptText, "Contents of src/main.go:") {
 		t.Fatalf("expected src/main.go contents in prompt, got:\n%s", promptText)
+	}
+}
+
+func TestFixCode_RecoveryRequiredWhenRollbackFails(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+	roPath := filepath.Join(ws, "readonly.go")
+	if err := os.WriteFile(roPath, []byte("package main\nvar x = 1\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roPath, 0o644)
+	})
+	if err := os.WriteFile(roPath, []byte("check"), 0o444); err == nil {
+		t.Skip("current user can write to read-only (0444) files")
+	}
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("readonly.go:2: error"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{
+				Text:         `{"file":"readonly.go","old_str":"var x = 1","new_str":"var x = 2","reasoning":"edit readonly"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:agy",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Success {
+		t.Fatal("expected failure when writing to read-only file")
+	}
+	if !res.RecoveryRequired {
+		t.Fatalf("expected RecoveryRequired=true when rollback fails, got error: %s", res.Error)
+	}
+	if !strings.Contains(res.Error, "rollback incomplete") {
+		t.Fatalf("expected rollback incomplete error, got: %s", res.Error)
+	}
+}
+
+func TestFixCode_MultiFileFailureRollsBackOnlyTouchedFiles(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+	f1 := filepath.Join(ws, "f1.go")
+	f2 := filepath.Join(ws, "f2.go")
+	f3 := filepath.Join(ws, "f3.go")
+	os.WriteFile(f1, []byte("orig1"), 0o644)
+	os.WriteFile(f2, []byte("orig2"), 0o644)
+	os.WriteFile(f3, []byte("orig3"), 0o644)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("f1.go:1: err"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{
+				Text:         `{"files":[{"file":"f1.go","patches":[{"old_str":"orig1","new_str":"MOD1"}]},{"file":"f2.go","patches":[{"old_str":"missing","new_str":"MOD2"}]},{"file":"f3.go","patches":[{"old_str":"orig3","new_str":"MOD3"}]}],"reasoning":"partial"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:agy",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Success {
+		t.Fatal("expected failure on f2 patch")
+	}
+	if res.RecoveryRequired {
+		t.Fatalf("did not expect RecoveryRequired on clean rollback: %s", res.Error)
+	}
+	for path, want := range map[string]string{f1: "orig1", f2: "orig2", f3: "orig3"} {
+		got, _ := os.ReadFile(path)
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", filepath.Base(path), string(got), want)
+		}
 	}
 }

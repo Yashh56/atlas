@@ -18,6 +18,7 @@ func TestRestoreSnapshots_ReportsErrors(t *testing.T) {
 	err := restoreSnapshots([]fileSnapshot{
 		{
 			absPath: blockedPath,
+			touched: true,
 			exists:  true,
 			content: []byte("original"),
 			perm:    0o644,
@@ -46,6 +47,7 @@ func TestRestoreSnapshots_RetainsBackupWhenTargetRestoreFails(t *testing.T) {
 	err := restoreSnapshots([]fileSnapshot{
 		{
 			absPath:      blockedPath,
+			touched:      true,
 			exists:       true,
 			content:      []byte("original"),
 			perm:         0o644,
@@ -79,6 +81,7 @@ func TestRestoreSnapshots_DoesNotReportMissingBackupWhenTargetRestoreFails(t *te
 	err := restoreSnapshots([]fileSnapshot{
 		{
 			absPath:      blockedPath,
+			touched:      true,
 			exists:       true,
 			content:      []byte("original"),
 			perm:         0o644,
@@ -135,5 +138,91 @@ func TestReadFileBounded(t *testing.T) {
 	}
 	if len(gotZero) != 0 {
 		t.Fatalf("expected empty slice for maxBytes=0, got %d bytes", len(gotZero))
+	}
+}
+
+func TestRestoreSnapshots_RemovesCreatedFileAndRecord(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := t.TempDir()
+	created := filepath.Join(ws, "newfile.go")
+	if err := os.WriteFile(created, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordCreatedFile(sessDir, "newfile.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := restoreSnapshots([]fileSnapshot{
+		{
+			absPath:    created,
+			sessionDir: sessDir,
+			relPath:    "newfile.go",
+			touched:    true,
+			exists:     false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Stat(created); !os.IsNotExist(statErr) {
+		t.Fatalf("expected created file removed, stat err = %v", statErr)
+	}
+	files, loadErr := LoadCreatedFiles(sessDir)
+	if loadErr != nil {
+		t.Fatalf("LoadCreatedFiles failed: %v", loadErr)
+	}
+	if len(files) != 0 {
+		t.Fatalf("expected created_files.json entry removed, got %v", files)
+	}
+}
+
+func TestRestoreSnapshots_SkipsUntouchedSnapshots(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := t.TempDir()
+
+	existing := filepath.Join(ws, "existing.go")
+	if err := os.WriteFile(existing, []byte("external modification"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(ws, "untouched_new.go")
+	if err := os.WriteFile(created, []byte("should remain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordCreatedFile(sessDir, "untouched_new.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := restoreSnapshots([]fileSnapshot{
+		{
+			absPath: existing,
+			touched: false,
+			exists:  true,
+			content: []byte("snapshot original"),
+			perm:    0o644,
+		},
+		{
+			absPath:    created,
+			sessionDir: sessDir,
+			relPath:    "untouched_new.go",
+			touched:    false,
+			exists:     false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got, _ := os.ReadFile(existing); string(got) != "external modification" {
+		t.Fatalf("untouched existing file was overwritten: %q", string(got))
+	}
+	if got, _ := os.ReadFile(created); string(got) != "should remain" {
+		t.Fatalf("untouched new file was removed or modified: %q", string(got))
+	}
+	files, loadErr := LoadCreatedFiles(sessDir)
+	if loadErr != nil {
+		t.Fatalf("LoadCreatedFiles failed: %v", loadErr)
+	}
+	if len(files) != 1 || files[0] != "untouched_new.go" {
+		t.Fatalf("expected untouched created file record preserved, got %v", files)
 	}
 }

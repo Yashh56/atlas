@@ -13,6 +13,7 @@ import (
 
 	"github.com/Yashh56/atlas/internal/session"
 	"github.com/Yashh56/atlas/internal/state"
+	"github.com/Yashh56/atlas/internal/tools"
 	"github.com/Yashh56/atlas/internal/workspace"
 	keyring "github.com/zalando/go-keyring"
 	"github.com/zendev-sh/goai/provider"
@@ -411,5 +412,114 @@ func TestRun_ExplicitModelMissingKey_FailsFast(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "resolving LLM model") {
 		t.Errorf("expected error resolving LLM model, got: %v", err)
+	}
+}
+
+func TestExecuteSetup_RejectsAgentWithModelNone(t *testing.T) {
+	tempDir := t.TempDir()
+
+	_, _, _, _, _, _, _, err := executeSetup(context.Background(), tempDir, "", RunOptions{
+		Action:        ActionBuild,
+		JSONMode:      true,
+		AgentOverride: "claude",
+		ModelOverride: "none",
+	})
+	if err == nil {
+		t.Fatal("expected error when combining --agent and --model none, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot combine --agent and --model") {
+		t.Errorf("expected 'cannot combine --agent and --model', got: %v", err)
+	}
+}
+
+func TestRevertBackups_RemovesCreatedFilesAndRejectsTraversal(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "repo")
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "s1")
+	if err := os.MkdirAll(filepath.Join(sessDir, "backups"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := filepath.Join(base, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	existingFile := filepath.Join(ws, "existing.txt")
+	if err := os.WriteFile(existingFile, []byte("modified"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "backups", "existing.txt"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	createdFile := filepath.Join(ws, "created.txt")
+	if err := os.WriteFile(createdFile, []byte("temp"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tools.RecordCreatedFile(sessDir, "created.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tools.RecordCreatedFile(sessDir, "already_missing.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tools.RecordCreatedFile(sessDir, "../outside.txt"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := revertBackups(ws, sessDir)
+	if err == nil {
+		t.Fatal("expected error for traversal entry in created_files.json, got nil")
+	}
+
+	if got, _ := os.ReadFile(existingFile); string(got) != "original" {
+		t.Errorf("existing.txt = %q, want %q", string(got), "original")
+	}
+	if _, statErr := os.Stat(createdFile); !os.IsNotExist(statErr) {
+		t.Errorf("expected created.txt to be removed, stat err = %v", statErr)
+	}
+	if got, _ := os.ReadFile(outsideFile); string(got) != "keep me" {
+		t.Errorf("outside.txt was modified or deleted: %q", string(got))
+	}
+
+	remaining, loadErr := tools.LoadCreatedFiles(sessDir)
+	if loadErr != nil {
+		t.Fatalf("LoadCreatedFiles failed: %v", loadErr)
+	}
+	if len(remaining) != 1 || remaining[0] != "../outside.txt" {
+		t.Errorf("expected only rejected traversal entry left in record, got %v", remaining)
+	}
+}
+
+func TestRevertBackups_CleanCreatedFiles(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "s2")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	createdFile := filepath.Join(ws, "new.txt")
+	if err := os.WriteFile(createdFile, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tools.RecordCreatedFile(sessDir, "new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tools.RecordCreatedFile(sessDir, "missing.txt"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := revertBackups(ws, sessDir); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Stat(createdFile); !os.IsNotExist(statErr) {
+		t.Errorf("expected new.txt removed, stat err = %v", statErr)
+	}
+	remaining, err := tools.LoadCreatedFiles(sessDir)
+	if err != nil {
+		t.Fatalf("LoadCreatedFiles failed: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("expected created_files.json cleared, got %v", remaining)
 	}
 }

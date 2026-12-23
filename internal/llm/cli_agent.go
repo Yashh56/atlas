@@ -50,6 +50,100 @@ func buildCmdShimCommandLine(name string, args []string) string {
 	return b.String()
 }
 
+func agentNameFromBinary(name string) string {
+	base := strings.ToLower(filepath.Base(name))
+	return strings.TrimSuffix(base, strings.ToLower(filepath.Ext(base)))
+}
+
+var commonAllowedEnvKeys = map[string]bool{
+	"PATH":                true,
+	"PATHEXT":             true,
+	"HOME":                true,
+	"USERPROFILE":         true,
+	"HOMEDRIVE":           true,
+	"HOMEPATH":            true,
+	"TMP":                 true,
+	"TEMP":                true,
+	"TMPDIR":              true,
+	"SYSTEMROOT":          true,
+	"WINDIR":              true,
+	"COMSPEC":             true,
+	"USER":                true,
+	"USERNAME":            true,
+	"LOGNAME":             true,
+	"SHELL":               true,
+	"LANG":                true,
+	"LC_ALL":              true,
+	"LC_CTYPE":            true,
+	"TERM":                true,
+	"COLORTERM":           true,
+	"NO_COLOR":            true,
+	"APPDATA":             true,
+	"LOCALAPPDATA":        true,
+	"PROGRAMDATA":         true,
+	"PROGRAMFILES":        true,
+	"PROGRAMFILES(X86)":   true,
+	"XDG_CONFIG_HOME":     true,
+	"XDG_DATA_HOME":       true,
+	"XDG_CACHE_HOME":      true,
+	"XDG_STATE_HOME":      true,
+	"SSL_CERT_FILE":       true,
+	"SSL_CERT_DIR":        true,
+	"NODE_EXTRA_CA_CERTS": true,
+	"HTTP_PROXY":          true,
+	"HTTPS_PROXY":         true,
+	"NO_PROXY":            true,
+}
+
+func isAllowedAgentEnvKey(agent, key string) bool {
+	upper := strings.ToUpper(key)
+	if commonAllowedEnvKeys[upper] {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "claude":
+		return strings.HasPrefix(upper, "ANTHROPIC_") || strings.HasPrefix(upper, "CLAUDE_")
+	case "codex":
+		return upper == "OPENAI_API_KEY" || upper == "OPENAI_BASE_URL" || upper == "CODEX_HOME" || strings.HasPrefix(upper, "CODEX_")
+	case "agy":
+		return upper == "GEMINI_API_KEY" || upper == "GOOGLE_API_KEY" || upper == "AGY_HOME" || strings.HasPrefix(upper, "AGY_") || strings.HasPrefix(upper, "ANTIGRAVITY_")
+	default:
+		return false
+	}
+}
+
+func buildScopedAgentEnv(agent string, baseEnv, extra []string) []string {
+	out := make([]string, 0, len(extra)+32)
+	idxByKey := make(map[string]int, len(extra)+32)
+	set := func(entry string) {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			return
+		}
+		upper := strings.ToUpper(k)
+		if idx, exists := idxByKey[upper]; exists {
+			out[idx] = entry
+			return
+		}
+		idxByKey[upper] = len(out)
+		out = append(out, entry)
+	}
+
+	for _, entry := range baseEnv {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if isAllowedAgentEnvKey(agent, k) {
+			set(entry)
+		}
+	}
+	for _, entry := range extra {
+		set(entry)
+	}
+	return out
+}
+
 func (execAgentCommandRunner) Run(ctx context.Context, dir string, env []string, stdin string, name string, args ...string) (string, string, error) {
 	cmdName := name
 	cmdArgs := args
@@ -81,7 +175,7 @@ func (execAgentCommandRunner) Run(ctx context.Context, dir string, env []string,
 	configureCmdProcess(cmd)
 	cmd.Dir = dir
 	cmd.WaitDelay = 3 * time.Second
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = buildScopedAgentEnv(agentNameFromBinary(name), os.Environ(), env)
 	cmd.Stdin = strings.NewReader(stdin)
 
 	var stdout bytes.Buffer

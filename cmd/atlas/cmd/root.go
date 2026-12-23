@@ -254,7 +254,7 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	}
 	buildCommand, testCommand := applyProjectConfig(cmd, projectCfg)
 
-	if agentFlag != "" && deployModel != "" && !strings.EqualFold(deployModel, "none") {
+	if agentFlag != "" && deployModel != "" {
 		return fmt.Errorf("cannot combine --agent and --model")
 	}
 
@@ -470,4 +470,3 @@ func loadWorkspaceEnv(ws *workspace.Workspace) {
 		}
 	}
 }
-

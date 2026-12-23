@@ -518,7 +518,7 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	}
 
 	snapshots := make([]fileSnapshot, 0, len(filePatches))
-	seenSnap := map[string]bool{}
+	snapIdxByAbs := map[string]int{}
 	restoreAll := func() error {
 		return restoreSnapshots(snapshots)
 	}
@@ -548,11 +548,14 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 				TokenUsage: tu,
 			}, nil
 		}
-		if seenSnap[t] {
+		if _, exists := snapIdxByAbs[t]; exists {
 			continue
 		}
-		seenSnap[t] = true
-		snap := fileSnapshot{absPath: t}
+		snap := fileSnapshot{
+			absPath:    t,
+			sessionDir: f.SessionDir,
+			relPath:    filepath.ToSlash(rel),
+		}
 		info, statErr := os.Stat(t)
 		if os.IsNotExist(statErr) {
 			snap.exists = false
@@ -634,20 +637,25 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 			}
 		}
 
+		snapIdxByAbs[t] = len(snapshots)
 		snapshots = append(snapshots, snap)
 	}
 
 	// 5. Apply all exact-match edits across all target files atomically
 	for _, fp := range filePatches {
+		t, _, resolveErr := ResolveWorkspacePath(f.WorkspaceRoot, fp.File)
+		snapIdx, hasSnap := snapIdxByAbs[t]
 		for i, edit := range fp.Patches {
 			if edit.OldStr == "" && edit.NewStr == "" {
-				errMsg := appendRestoreErr(fmt.Sprintf("%s patch %d contained empty old_str and new_str", fp.File, i+1), restoreAll())
+				restoreErr := restoreAll()
+				errMsg := appendRestoreErr(fmt.Sprintf("%s patch %d contained empty old_str and new_str", fp.File, i+1), restoreErr)
 				return ToolResult{
-					Success:    false,
-					Error:      errMsg,
-					TargetFile: fp.File,
-					Duration:   time.Since(start),
-					TokenUsage: tu,
+					Success:          false,
+					Error:            errMsg,
+					TargetFile:       fp.File,
+					Duration:         time.Since(start),
+					TokenUsage:       tu,
+					RecoveryRequired: restoreErr != nil,
 				}, nil
 			}
 			patcher := PatchFile{
@@ -658,13 +666,37 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 				NewStr:        edit.NewStr,
 			}
 			writeRes, err := patcher.Execute(ctx, sess)
+			if resolveErr == nil && hasSnap {
+				if writeRes.Success || err != nil ||
+					strings.HasPrefix(writeRes.Error, "writing ") ||
+					strings.HasPrefix(writeRes.Error, "creating ") ||
+					strings.HasPrefix(writeRes.Error, "creating directories for ") {
+					snapshots[snapIdx].touched = true
+				}
+			}
 			if err != nil {
-				errMsg := appendRestoreErr(err.Error(), restoreAll())
-				return ToolResult{Success: false, Error: errMsg, TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
+				restoreErr := restoreAll()
+				errMsg := appendRestoreErr(err.Error(), restoreErr)
+				return ToolResult{
+					Success:          false,
+					Error:            errMsg,
+					TargetFile:       fp.File,
+					Duration:         time.Since(start),
+					TokenUsage:       tu,
+					RecoveryRequired: restoreErr != nil,
+				}, nil
 			}
 			if !writeRes.Success {
-				errMsg := appendRestoreErr(writeRes.Error, restoreAll())
-				return ToolResult{Success: false, Error: errMsg, TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
+				restoreErr := restoreAll()
+				errMsg := appendRestoreErr(writeRes.Error, restoreErr)
+				return ToolResult{
+					Success:          false,
+					Error:            errMsg,
+					TargetFile:       fp.File,
+					Duration:         time.Since(start),
+					TokenUsage:       tu,
+					RecoveryRequired: restoreErr != nil,
+				}, nil
 			}
 		}
 	}
@@ -767,6 +799,9 @@ func listWorkspaceFiles(root string, maxFiles int) string {
 
 type fileSnapshot struct {
 	absPath       string
+	sessionDir    string
+	relPath       string
+	touched       bool
 	exists        bool
 	content       []byte
 	perm          os.FileMode
@@ -779,6 +814,9 @@ type fileSnapshot struct {
 func restoreSnapshots(snapshots []fileSnapshot) error {
 	var errs []error
 	for _, snap := range snapshots {
+		if !snap.touched {
+			continue
+		}
 		targetRestoreFailed := false
 		if snap.exists {
 			perm := snap.perm
@@ -793,6 +831,10 @@ func restoreSnapshots(snapshots []fileSnapshot) error {
 			if err := os.Remove(snap.absPath); err != nil && !os.IsNotExist(err) {
 				targetRestoreFailed = true
 				errs = append(errs, fmt.Errorf("remove %s: %w", snap.absPath, err))
+			} else if snap.sessionDir != "" && snap.relPath != "" {
+				if recErr := RemoveCreatedFileRecord(snap.sessionDir, snap.relPath); recErr != nil {
+					errs = append(errs, fmt.Errorf("remove created file record %s: %w", snap.relPath, recErr))
+				}
 			}
 		}
 		if snap.backupPath != "" {
