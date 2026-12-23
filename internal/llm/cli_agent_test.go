@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -565,6 +568,69 @@ func TestCLIAgentModel_ResumeFailureResetsSession(t *testing.T) {
 		}
 		if m.HasSession() {
 			t.Fatal("expected HasSession() == false after failed resume")
+		}
+	})
+}
+
+func TestBuildCmdShimCommandLine(t *testing.T) {
+	got := buildCmdShimCommandLine(`C:\Users\Jane Doe\npm\codex.cmd`, []string{"exec", `C:\work tree`, ""})
+	want := `cmd.exe /d /c ""C:\Users\Jane Doe\npm\codex.cmd" exec "C:\work tree" """`
+	if got != want {
+		t.Fatalf("buildCmdShimCommandLine() =\n  %s\nwant:\n  %s", got, want)
+	}
+}
+
+func TestExecAgentCommandRunner_WindowsCmdShim(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-specific batch shim test")
+	}
+
+	t.Run("rejects metacharacter in shim name", func(t *testing.T) {
+		_, _, err := (execAgentCommandRunner{}).Run(
+			context.Background(),
+			t.TempDir(),
+			nil,
+			"",
+			`C:\R&D\codex.cmd`,
+			"exec",
+		)
+		if err == nil {
+			t.Fatal("expected error for shim path containing &, got nil")
+		}
+		if !strings.Contains(err.Error(), "unsafe") {
+			t.Fatalf("expected unsafe path error, got: %v", err)
+		}
+	})
+
+	t.Run("runs shim with spaces in shim path, workspace dir, and args", func(t *testing.T) {
+		base := t.TempDir()
+		shimDir := filepath.Join(base, "shim dir with spaces")
+		workDir := filepath.Join(base, "work dir with spaces")
+		if err := os.MkdirAll(shimDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		shimPath := filepath.Join(shimDir, "echo shim.cmd")
+		if err := os.WriteFile(shimPath, []byte("@echo off\r\necho ok %*\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, err := (execAgentCommandRunner{}).Run(
+			context.Background(),
+			workDir,
+			nil,
+			"",
+			shimPath,
+			"--cd",
+			workDir,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v (stderr: %s)", err, stderr)
+		}
+		if !strings.Contains(stdout, "ok --cd") || !strings.Contains(stdout, workDir) {
+			t.Fatalf("unexpected stdout: %q", stdout)
 		}
 	})
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,11 +124,16 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	// Always load ForceIncludeFile first — this is the file we previously modified,
 	// so the model must see its CURRENT state even if the build log points elsewhere.
 	if f.ForceIncludeFile != "" {
-		forceAbs := filepath.Join(f.WorkspaceRoot, f.ForceIncludeFile)
-		if content, err := os.ReadFile(forceAbs); err == nil {
-			primaryFileContext = fmt.Sprintf("\nCurrent contents of %s (file previously modified — read carefully before proposing old_str):\n```\n%s\n```\n", f.ForceIncludeFile, string(content))
-			fileContext += primaryFileContext
-			loadedPaths[forceAbs] = true
+		if forceAbs, forceRel, err := ResolveWorkspacePath(f.WorkspaceRoot, f.ForceIncludeFile); err == nil {
+			if content, readErr := os.ReadFile(forceAbs); readErr == nil {
+				header := fmt.Sprintf("\nCurrent contents of %s (file previously modified — read carefully before proposing old_str):\n", filepath.ToSlash(forceRel))
+				var added bool
+				fileContext, added = appendBoundedContext(fileContext, header, string(content), maxContextBytes)
+				if added {
+					primaryFileContext, _ = appendBoundedContext(primaryFileContext, header, string(content), maxContextBytes)
+					loadedPaths[forceAbs] = true
+				}
+			}
 		}
 	}
 
@@ -141,101 +147,115 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 
 	filePaths := extractFilePaths(buildLog)
 	var filePath string
-	if len(filePaths) > 0 {
-		filePath = filePaths[0]
-	}
+	var fileAbsPath string
 	for _, fp := range filePaths {
-		absPath := filepath.Join(f.WorkspaceRoot, fp)
-		if loadedPaths[absPath] {
+		absPath, relPath, err := ResolveWorkspacePath(f.WorkspaceRoot, fp)
+		if err != nil {
+			continue
+		}
+		if filePath == "" {
+			filePath = filepath.ToSlash(relPath)
+			fileAbsPath = absPath
+		}
+		if loadedPaths[absPath] || len(fileContext) >= maxContextBytes {
 			continue
 		}
 		contentBytes, err := os.ReadFile(absPath)
 		if err != nil {
 			continue
 		}
-		snippet := fmt.Sprintf("\nContents of %s:\n```\n%s\n```\n", fp, string(contentBytes))
-		primaryFileContext += snippet
-		fileContext += snippet
-		loadedPaths[absPath] = true
+		header := fmt.Sprintf("\nContents of %s:\n", filepath.ToSlash(relPath))
+		var added bool
+		fileContext, added = appendBoundedContext(fileContext, header, string(contentBytes), maxContextBytes)
+		if added {
+			primaryFileContext, _ = appendBoundedContext(primaryFileContext, header, string(contentBytes), maxContextBytes)
+			loadedPaths[absPath] = true
+		}
 	}
-	if filePath != "" {
-		absPath := filepath.Join(f.WorkspaceRoot, filePath)
-		if loadedPaths[absPath] {
+	if filePath != "" && loadedPaths[fileAbsPath] {
+		absPath := fileAbsPath
 
-			// Skip loading sibling files for CLI agents when the compiler already pinpointed the failing file.
-			var entries []os.DirEntry
-			var dirErr error
-			dirPath := filepath.Dir(absPath)
-			isRoot := filepath.Clean(dirPath) == filepath.Clean(f.WorkspaceRoot)
-			if !isCLIAgent {
-				entries, dirErr = os.ReadDir(dirPath)
-			}
-			if dirErr == nil {
-				for _, entry := range entries {
-					if len(fileContext) >= maxContextBytes {
-						break
+		// Skip loading sibling files for CLI agents when the compiler already pinpointed the failing file.
+		var entries []os.DirEntry
+		var dirErr error
+		dirPath := filepath.Dir(absPath)
+		isRoot := filepath.Clean(dirPath) == filepath.Clean(f.WorkspaceRoot)
+		if !isCLIAgent {
+			entries, dirErr = os.ReadDir(dirPath)
+		}
+		if dirErr == nil {
+			for _, entry := range entries {
+				if len(fileContext) >= maxContextBytes {
+					break
+				}
+				if entry.IsDir() {
+					// When dirPath is workspace root, do NOT recursively walk subdirectories (src, public, etc.)
+					if isRoot {
+						continue
 					}
-					if entry.IsDir() {
-						// When dirPath is workspace root, do NOT recursively walk subdirectories (src, public, etc.)
-						if isRoot {
+					// One level deep — walk into subdirectories to find package files
+					// (e.g. utils/utils.go) that the error might originate from.
+					skipDir := map[string]bool{
+						".git": true, "node_modules": true, ".atlas": true,
+						"vendor": true, "dist": true, "build": true, "out": true,
+					}
+					if skipDir[entry.Name()] {
+						continue
+					}
+					subDir := filepath.Join(dirPath, entry.Name())
+					subEntries, subErr := os.ReadDir(subDir)
+					if subErr != nil {
+						continue
+					}
+					for _, subEntry := range subEntries {
+						if len(fileContext) >= maxContextBytes {
+							break
+						}
+						if subEntry.IsDir() {
 							continue
 						}
-						// One level deep — walk into subdirectories to find package files
-						// (e.g. utils/utils.go) that the error might originate from.
-						skipDir := map[string]bool{
-							".git": true, "node_modules": true, ".atlas": true,
-							"vendor": true, "dist": true, "build": true, "out": true,
-						}
-						if skipDir[entry.Name()] {
+						ext := strings.ToLower(filepath.Ext(subEntry.Name()))
+						subAbs := filepath.Join(subDir, subEntry.Name())
+						if loadedPaths[subAbs] || !sourceExts[ext] {
 							continue
 						}
-						subDir := filepath.Join(dirPath, entry.Name())
-						subEntries, subErr := os.ReadDir(subDir)
-						if subErr != nil {
-							continue
-						}
-						for _, subEntry := range subEntries {
-							if len(fileContext) >= maxContextBytes {
-								break
-							}
-							if subEntry.IsDir() {
-								continue
-							}
-							ext := strings.ToLower(filepath.Ext(subEntry.Name()))
-							subAbs := filepath.Join(subDir, subEntry.Name())
-							if loadedPaths[subAbs] || !sourceExts[ext] {
-								continue
-							}
-							subBytes, readErr := os.ReadFile(subAbs)
-							if readErr == nil && len(subBytes) < 8000 {
-								relSub, _ := filepath.Rel(f.WorkspaceRoot, subAbs)
-								relSub = filepath.ToSlash(relSub)
-								fileContext += fmt.Sprintf("\nContents of %s:\n```\n%s\n```\n", relSub, string(subBytes))
+						subBytes, readErr := os.ReadFile(subAbs)
+						if readErr == nil && len(subBytes) < 8000 {
+							relSub, _ := filepath.Rel(f.WorkspaceRoot, subAbs)
+							relSub = filepath.ToSlash(relSub)
+							var added bool
+							fileContext, added = appendBoundedContext(fileContext, fmt.Sprintf("\nContents of %s:\n", relSub), string(subBytes), maxContextBytes)
+							if added {
 								loadedPaths[subAbs] = true
 							}
 						}
-						continue
 					}
-					ext := strings.ToLower(filepath.Ext(entry.Name()))
-					siblingAbs := filepath.Join(dirPath, entry.Name())
-					if loadedPaths[siblingAbs] || !sourceExts[ext] {
-						continue
-					}
-					siblingBytes, readErr := os.ReadFile(siblingAbs)
-					if readErr == nil && len(siblingBytes) < 8000 {
-						relSiblingPath := filepath.Join(filepath.Dir(filePath), entry.Name())
-						fileContext += fmt.Sprintf("\nContents of %s:\n```\n%s\n```\n", relSiblingPath, string(siblingBytes))
+					continue
+				}
+				ext := strings.ToLower(filepath.Ext(entry.Name()))
+				siblingAbs := filepath.Join(dirPath, entry.Name())
+				if loadedPaths[siblingAbs] || !sourceExts[ext] {
+					continue
+				}
+				siblingBytes, readErr := os.ReadFile(siblingAbs)
+				if readErr == nil && len(siblingBytes) < 8000 {
+					relSiblingPath := filepath.ToSlash(filepath.Join(filepath.Dir(filePath), entry.Name()))
+					var added bool
+					fileContext, added = appendBoundedContext(fileContext, fmt.Sprintf("\nContents of %s:\n", relSiblingPath), string(siblingBytes), maxContextBytes)
+					if added {
 						loadedPaths[siblingAbs] = true
 					}
 				}
 			}
+		}
 
-			// Always include package.json if this is a JS/TS/config file and we haven't already
-			if len(fileContext) < maxContextBytes {
-				pkgJSON := filepath.Join(f.WorkspaceRoot, "package.json")
-				if !loadedPaths[pkgJSON] {
-					if pkgBytes, pkgErr := os.ReadFile(pkgJSON); pkgErr == nil {
-						fileContext += fmt.Sprintf("\nContents of package.json:\n```\n%s\n```\n", string(pkgBytes))
+		// Always include package.json if this is a JS/TS/config file and we haven't already
+		if len(fileContext) < maxContextBytes {
+			if pkgJSON, _, pkgPathErr := ResolveWorkspacePath(f.WorkspaceRoot, "package.json"); pkgPathErr == nil && !loadedPaths[pkgJSON] {
+				if pkgBytes, pkgErr := os.ReadFile(pkgJSON); pkgErr == nil {
+					var added bool
+					fileContext, added = appendBoundedContext(fileContext, "\nContents of package.json:\n", string(pkgBytes), maxContextBytes)
+					if added {
 						loadedPaths[pkgJSON] = true
 					}
 				}
@@ -469,23 +489,16 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		}, nil
 	}
 
-	type fileSnapshot struct {
-		absPath string
-		exists  bool
-		content []byte
-	}
 	snapshots := make([]fileSnapshot, 0, len(filePatches))
 	seenSnap := map[string]bool{}
-	absRoot, rootErr := filepath.Abs(f.WorkspaceRoot)
-
-	restoreAll := func() {
-		for _, snap := range snapshots {
-			if snap.exists {
-				_ = os.WriteFile(snap.absPath, snap.content, 0o644)
-			} else {
-				_ = os.Remove(snap.absPath)
-			}
+	restoreAll := func() error {
+		return restoreSnapshots(snapshots)
+	}
+	appendRestoreErr := func(msg string, restoreErr error) string {
+		if restoreErr != nil {
+			return msg + "; rollback incomplete: " + restoreErr.Error()
 		}
+		return msg
 	}
 
 	for _, fp := range filePatches {
@@ -497,29 +510,113 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 				TokenUsage: tu,
 			}, nil
 		}
-		if rootErr == nil {
-			if t, err := filepath.Abs(filepath.Join(absRoot, filepath.Clean(fp.File))); err == nil {
-				if rel, err := filepath.Rel(absRoot, t); err == nil && !strings.HasPrefix(rel, "..") && rel != "." && !seenSnap[t] {
-					seenSnap[t] = true
-					snap := fileSnapshot{absPath: t}
-					if b, readErr := os.ReadFile(t); readErr == nil {
-						snap.exists = true
-						snap.content = b
-					}
-					snapshots = append(snapshots, snap)
+		t, rel, err := ResolveWorkspacePath(f.WorkspaceRoot, fp.File)
+		if err != nil {
+			return ToolResult{
+				Success:    false,
+				Error:      err.Error(),
+				TargetFile: fp.File,
+				Duration:   time.Since(start),
+				TokenUsage: tu,
+			}, nil
+		}
+		if seenSnap[t] {
+			continue
+		}
+		seenSnap[t] = true
+		snap := fileSnapshot{absPath: t}
+		info, statErr := os.Stat(t)
+		if os.IsNotExist(statErr) {
+			snap.exists = false
+		} else if statErr != nil {
+			return ToolResult{
+				Success:    false,
+				Error:      fmt.Sprintf("stat %s: %v", fp.File, statErr),
+				TargetFile: fp.File,
+				Duration:   time.Since(start),
+				TokenUsage: tu,
+			}, nil
+		} else if info.IsDir() {
+			return ToolResult{
+				Success:    false,
+				Error:      fmt.Sprintf("%s is a directory", fp.File),
+				TargetFile: fp.File,
+				Duration:   time.Since(start),
+				TokenUsage: tu,
+			}, nil
+		} else {
+			b, readErr := os.ReadFile(t)
+			if readErr != nil {
+				return ToolResult{
+					Success:    false,
+					Error:      fmt.Sprintf("reading %s: %v", fp.File, readErr),
+					TargetFile: fp.File,
+					Duration:   time.Since(start),
+					TokenUsage: tu,
+				}, nil
+			}
+			snap.exists = true
+			snap.content = b
+			snap.perm = info.Mode().Perm()
+			if snap.perm == 0 {
+				snap.perm = 0o644
+			}
+		}
+
+		if f.SessionDir != "" {
+			backupPath := filepath.Join(f.SessionDir, "backups", rel)
+			bInfo, bStatErr := os.Stat(backupPath)
+			if os.IsNotExist(bStatErr) {
+				snap.backupPath = backupPath
+				snap.backupExists = false
+			} else if bStatErr != nil {
+				return ToolResult{
+					Success:    false,
+					Error:      fmt.Sprintf("stat backup for %s: %v", fp.File, bStatErr),
+					TargetFile: fp.File,
+					Duration:   time.Since(start),
+					TokenUsage: tu,
+				}, nil
+			} else if bInfo.IsDir() {
+				return ToolResult{
+					Success:    false,
+					Error:      fmt.Sprintf("backup path for %s is a directory", fp.File),
+					TargetFile: fp.File,
+					Duration:   time.Since(start),
+					TokenUsage: tu,
+				}, nil
+			} else {
+				bb, bReadErr := os.ReadFile(backupPath)
+				if bReadErr != nil {
+					return ToolResult{
+						Success:    false,
+						Error:      fmt.Sprintf("reading backup for %s: %v", fp.File, bReadErr),
+						TargetFile: fp.File,
+						Duration:   time.Since(start),
+						TokenUsage: tu,
+					}, nil
+				}
+				snap.backupPath = backupPath
+				snap.backupExists = true
+				snap.backupContent = bb
+				snap.backupPerm = bInfo.Mode().Perm()
+				if snap.backupPerm == 0 {
+					snap.backupPerm = 0o644
 				}
 			}
 		}
+
+		snapshots = append(snapshots, snap)
 	}
 
 	// 5. Apply all exact-match edits across all target files atomically
 	for _, fp := range filePatches {
 		for i, edit := range fp.Patches {
 			if edit.OldStr == "" && edit.NewStr == "" {
-				restoreAll()
+				errMsg := appendRestoreErr(fmt.Sprintf("%s patch %d contained empty old_str and new_str", fp.File, i+1), restoreAll())
 				return ToolResult{
 					Success:    false,
-					Error:      fmt.Sprintf("%s patch %d contained empty old_str and new_str", fp.File, i+1),
+					Error:      errMsg,
 					TargetFile: fp.File,
 					Duration:   time.Since(start),
 					TokenUsage: tu,
@@ -534,12 +631,12 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 			}
 			writeRes, err := patcher.Execute(ctx, sess)
 			if err != nil {
-				restoreAll()
-				return ToolResult{Success: false, Error: err.Error(), TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
+				errMsg := appendRestoreErr(err.Error(), restoreAll())
+				return ToolResult{Success: false, Error: errMsg, TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
 			}
 			if !writeRes.Success {
-				restoreAll()
-				return ToolResult{Success: false, Error: writeRes.Error, TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
+				errMsg := appendRestoreErr(writeRes.Error, restoreAll())
+				return ToolResult{Success: false, Error: errMsg, TargetFile: fp.File, Duration: time.Since(start), TokenUsage: tu}, nil
 			}
 		}
 	}
@@ -638,6 +735,77 @@ func listWorkspaceFiles(root string, maxFiles int) string {
 		return nil
 	})
 	return strings.Join(files, "\n")
+}
+
+type fileSnapshot struct {
+	absPath       string
+	exists        bool
+	content       []byte
+	perm          os.FileMode
+	backupPath    string
+	backupExists  bool
+	backupContent []byte
+	backupPerm    os.FileMode
+}
+
+func restoreSnapshots(snapshots []fileSnapshot) error {
+	var errs []error
+	for _, snap := range snapshots {
+		if snap.exists {
+			perm := snap.perm
+			if perm == 0 {
+				perm = 0o644
+			}
+			if err := os.WriteFile(snap.absPath, snap.content, perm); err != nil {
+				errs = append(errs, fmt.Errorf("restore %s: %w", snap.absPath, err))
+			}
+		} else {
+			if err := os.Remove(snap.absPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("remove %s: %w", snap.absPath, err))
+			}
+		}
+		if snap.backupPath != "" {
+			if snap.backupExists {
+				perm := snap.backupPerm
+				if perm == 0 {
+					perm = 0o644
+				}
+				if err := os.MkdirAll(filepath.Dir(snap.backupPath), 0o755); err != nil {
+					errs = append(errs, fmt.Errorf("create backup dir for %s: %w", snap.backupPath, err))
+				} else if err := os.WriteFile(snap.backupPath, snap.backupContent, perm); err != nil {
+					errs = append(errs, fmt.Errorf("restore backup %s: %w", snap.backupPath, err))
+				}
+			} else {
+				if err := os.Remove(snap.backupPath); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, fmt.Errorf("remove backup %s: %w", snap.backupPath, err))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func appendBoundedContext(current, header, content string, maxBytes int) (string, bool) {
+	rem := maxBytes - len(current)
+	if rem <= 0 {
+		return current, false
+	}
+	const openFence = "```\n"
+	const closeFence = "\n```\n"
+	const truncSuffix = "\n... [truncated]"
+
+	overhead := len(header) + len(openFence) + len(closeFence)
+	if overhead >= rem {
+		return current, false
+	}
+	budget := rem - overhead
+	if len(content) > budget {
+		if budget <= len(truncSuffix) {
+			return current, false
+		}
+		content = content[:budget-len(truncSuffix)] + truncSuffix
+	}
+	return current + header + openFence + content + closeFence, true
 }
 
 func isTokenOrRateLimitError(err error) bool {

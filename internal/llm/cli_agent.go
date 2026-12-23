@@ -29,26 +29,55 @@ type AgentCommandRunner interface {
 
 type execAgentCommandRunner struct{}
 
+const unsafeCmdChars = "&|<>^%!\""
+
+func quoteCmdArg(s string) string {
+	if s == "" || strings.ContainsAny(s, " \t") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
+func buildCmdShimCommandLine(name string, args []string) string {
+	var b strings.Builder
+	b.WriteString(`cmd.exe /d /c "`)
+	b.WriteString(quoteCmdArg(name))
+	for _, a := range args {
+		b.WriteByte(' ')
+		b.WriteString(quoteCmdArg(a))
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func (execAgentCommandRunner) Run(ctx context.Context, dir string, env []string, stdin string, name string, args ...string) (string, string, error) {
 	cmdName := name
 	cmdArgs := args
+	isCmdShim := false
 	if runtime.GOOS == "windows" {
 		ext := strings.ToLower(filepath.Ext(name))
 		if ext == ".cmd" || ext == ".bat" {
-			if strings.ContainsAny(dir, "&|<>^%!\"") {
+			if strings.ContainsAny(name, unsafeCmdChars) {
+				return "", "", fmt.Errorf("shim path %q contains characters unsafe for Windows batch execution", name)
+			}
+			if strings.ContainsAny(dir, unsafeCmdChars) {
 				return "", "", fmt.Errorf("workspace path %q contains characters unsafe for Windows batch shim %s", dir, name)
 			}
 			for _, a := range args {
-				if strings.ContainsAny(a, "&|<>^%!\"") {
+				if strings.ContainsAny(a, unsafeCmdChars) {
 					return "", "", fmt.Errorf("argument %q contains characters unsafe for Windows batch shim %s", a, name)
 				}
 			}
-			cmdArgs = append([]string{"/d", "/c", name}, args...)
 			cmdName = "cmd.exe"
+			cmdArgs = nil
+			isCmdShim = true
 		}
 	}
 
 	cmd := exec.CommandContext(ctx, cmdName, cmdArgs...)
+	if isCmdShim {
+		configureCmdShim(cmd, name, args)
+	}
 	cmd.Dir = dir
 	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = append(os.Environ(), env...)

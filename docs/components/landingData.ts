@@ -109,7 +109,7 @@ export const FAQ_ITEMS = [
   {
     question: "Which model providers can Atlas use?",
     answer:
-      "Atlas supports Anthropic, OpenAI, Google Gemini, Mistral, Groq, xAI (grok), local offline models via Ollama (local), zero-API-key coding-agent CLIs (--agent claude, codex, or agy), and completely keyless deployments (--model none).",
+      "Atlas supports Anthropic, OpenAI, Google Gemini, Mistral, Groq, xAI (grok), local offline models via Ollama (local), zero-API-key coding-agent CLIs (--agent claude, codex, or agy), and deployments without an LLM API key (--model none).",
   },
   {
     question: "How does Atlas handle monorepos?",

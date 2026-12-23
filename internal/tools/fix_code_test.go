@@ -779,3 +779,207 @@ func TestFixCode_ResumedCLISessionSkipsFullInstructionsAndTree(t *testing.T) {
 		t.Errorf("main.go = %q, want %q", string(content), "package main\nvar x = 42\n")
 	}
 }
+
+func TestFixCode_SkipsTraversalDiagnosticPaths(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "repo")
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+	secretPath := filepath.Join(base, "secret.json")
+	os.WriteFile(secretPath, []byte(`{"api_key":"SUPER_SECRET_TOKEN_XYZ"}`), 0o644)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("main.go:1: error\n../secret.json:1: bad json"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+	os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\nvar x = 1\n"), 0o644)
+
+	var promptText string
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			for _, m := range params.Messages {
+				for _, p := range m.Content {
+					promptText += p.Text
+				}
+			}
+			return &provider.GenerateResult{
+				Text:         `{"file":"main.go","old_str":"var x = 1","new_str":"var x = 2","reasoning":"ok"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:codex",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %s", res.Error)
+	}
+	if strings.Contains(promptText, "SUPER_SECRET_TOKEN_XYZ") {
+		t.Fatalf("prompt leaked outside file content:\n%s", promptText)
+	}
+	if !strings.Contains(promptText, "Contents of main.go:") {
+		t.Fatalf("expected main.go contents in prompt, got:\n%s", promptText)
+	}
+}
+
+func TestFixCode_PrimaryContextBoundedByMaxContextBytes(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("a.go:1: err\nb.go:1: err\nc.go:1: err"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+
+	large := strings.Repeat("x", 9000) + "\n"
+	os.WriteFile(filepath.Join(ws, "a.go"), []byte("MARKER_A\n"+large), 0o644)
+	os.WriteFile(filepath.Join(ws, "b.go"), []byte("MARKER_B\n"+large), 0o644)
+	os.WriteFile(filepath.Join(ws, "c.go"), []byte("MARKER_C\n"+large), 0o644)
+
+	var gotUser string
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			for _, m := range params.Messages {
+				for _, p := range m.Content {
+					gotUser += p.Text
+				}
+			}
+			return &provider.GenerateResult{
+				Text:         `{"file":"a.go","old_str":"MARKER_A","new_str":"FIXED_A","reasoning":"ok"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:codex",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %s", res.Error)
+	}
+
+	idx := strings.Index(gotUser, "\nContents of a.go:\n")
+	if idx == -1 {
+		t.Fatalf("expected a.go context section in prompt")
+	}
+	ctxLen := len(gotUser[idx:])
+	if ctxLen > 12000 {
+		t.Fatalf("file context exceeded maxContextBytes (12000): got %d bytes", ctxLen)
+	}
+	if !strings.Contains(gotUser, "... [truncated]") {
+		t.Fatalf("expected truncation marker for oversized primary context")
+	}
+}
+
+func TestFixCode_RejectsDirectoryTargetBeforeEdits(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+	os.MkdirAll(filepath.Join(ws, "adir"), 0o755)
+	os.WriteFile(filepath.Join(ws, "main.go"), []byte("orig"), 0o644)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("main.go:1: err"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{
+				Text:         `{"files":[{"file":"main.go","patches":[{"old_str":"orig","new_str":"MODIFIED"}]},{"file":"adir","patches":[{"old_str":"","new_str":"nope"}]}],"reasoning":"bad target"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:agy",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Success {
+		t.Fatal("expected failure when target is a directory")
+	}
+	if !strings.Contains(res.Error, "is a directory") {
+		t.Fatalf("expected directory error, got: %s", res.Error)
+	}
+	got, _ := os.ReadFile(filepath.Join(ws, "main.go"))
+	if string(got) != "orig" {
+		t.Fatalf("expected main.go untouched, got %q", string(got))
+	}
+}
+
+func TestFixCode_RollbackRestoresNewFileAndSessionBackups(t *testing.T) {
+	ws := t.TempDir()
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+	os.MkdirAll(filepath.Join(sessDir, "backups"), 0o755)
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("existing.go:1: err"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+
+	os.WriteFile(filepath.Join(ws, "existing.go"), []byte("current content"), 0o644)
+	priorBackupPath := filepath.Join(sessDir, "backups", "existing.go")
+	os.WriteFile(priorBackupPath, []byte("earlier original content"), 0o644)
+
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{
+				Text:         `{"files":[{"file":"existing.go","patches":[{"old_str":"current","new_str":"MODIFIED"}]},{"file":"newfile.go","patches":[{"old_str":"","new_str":"hello world"},{"old_str":"hello","new_str":"hi"},{"old_str":"MISSING","new_str":"fail"}]}],"reasoning":"rollback backup test"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "cli:agy",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Success {
+		t.Fatal("expected failure on 3rd patch")
+	}
+
+	// Newly created file must be removed.
+	if _, statErr := os.Stat(filepath.Join(ws, "newfile.go")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected newfile.go removed on rollback, stat err = %v", statErr)
+	}
+	// Intermediate session backup for newfile.go must be removed.
+	if _, statErr := os.Stat(filepath.Join(sessDir, "backups", "newfile.go")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected intermediate backup for newfile.go removed on rollback, stat err = %v", statErr)
+	}
+	// Existing file and its earlier backup must be preserved.
+	existingGot, _ := os.ReadFile(filepath.Join(ws, "existing.go"))
+	if string(existingGot) != "current content" {
+		t.Fatalf("existing.go = %q, want %q", string(existingGot), "current content")
+	}
+	backupGot, _ := os.ReadFile(priorBackupPath)
+	if string(backupGot) != "earlier original content" {
+		t.Fatalf("prior backup = %q, want %q", string(backupGot), "earlier original content")
+	}
+}
