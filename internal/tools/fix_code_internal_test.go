@@ -68,6 +68,35 @@ func TestRestoreSnapshots_RetainsBackupWhenTargetRestoreFails(t *testing.T) {
 	}
 }
 
+func TestRestoreSnapshots_DoesNotReportMissingBackupWhenTargetRestoreFails(t *testing.T) {
+	dir := t.TempDir()
+	blockedPath := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(blockedPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingBackup := filepath.Join(dir, "does-not-exist.bak")
+
+	err := restoreSnapshots([]fileSnapshot{
+		{
+			absPath:      blockedPath,
+			exists:       true,
+			content:      []byte("original"),
+			perm:         0o644,
+			backupPath:   missingBackup,
+			backupExists: false,
+		},
+	})
+	if err == nil {
+		t.Fatal("expected error when restoring over a directory, got nil")
+	}
+	if !strings.Contains(err.Error(), "restore ") || !strings.Contains(err.Error(), blockedPath) {
+		t.Fatalf("expected target restore error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "retained recovery backup") || strings.Contains(err.Error(), missingBackup) {
+		t.Fatalf("did not expect missing backup to be reported as retained, got: %v", err)
+	}
+}
+
 func TestReadFileBounded(t *testing.T) {
 	dir := t.TempDir()
 	largePath := filepath.Join(dir, "large.txt")

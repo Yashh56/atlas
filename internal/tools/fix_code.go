@@ -807,7 +807,11 @@ func restoreSnapshots(snapshots []fileSnapshot) error {
 					errs = append(errs, fmt.Errorf("restore backup %s: %w", snap.backupPath, err))
 				}
 			} else if targetRestoreFailed {
-				errs = append(errs, fmt.Errorf("retained recovery backup %s after target restore failed", snap.backupPath))
+				if _, statErr := os.Stat(snap.backupPath); statErr == nil {
+					errs = append(errs, fmt.Errorf("retained recovery backup %s after target restore failed", snap.backupPath))
+				} else if !os.IsNotExist(statErr) {
+					errs = append(errs, fmt.Errorf("check recovery backup %s after target restore failed: %w", snap.backupPath, statErr))
+				}
 			} else {
 				if err := os.Remove(snap.backupPath); err != nil && !os.IsNotExist(err) {
 					errs = append(errs, fmt.Errorf("remove backup %s: %w", snap.backupPath, err))
