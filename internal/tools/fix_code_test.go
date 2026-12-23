@@ -983,3 +983,81 @@ func TestFixCode_RollbackRestoresNewFileAndSessionBackups(t *testing.T) {
 		t.Fatalf("prior backup = %q, want %q", string(backupGot), "earlier original content")
 	}
 }
+
+func TestFixCode_SkipsSymlinkSiblingContext(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside")
+	srcDir := filepath.Join(ws, "src")
+	sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := filepath.Join(outside, "secret.go")
+	if err := os.WriteFile(outsideFile, []byte("package secret\nconst Token = \"SYMLINK_SECRET_MARKER\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(srcDir, "leak.go")
+	if err := os.Symlink(outsideFile, linkPath); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+
+	mainPath := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(mainPath, []byte("package src\nvar x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(srcDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subLinkPath := filepath.Join(subDir, "subleak.go")
+	if err := os.Symlink(outsideFile, subLinkPath); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+
+	state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+	logPath := filepath.Join(sessDir, "logs", "build.log")
+	os.WriteFile(logPath, []byte("src/main.go:2: error"), 0o644)
+	state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+
+	var promptText string
+	model := &fakeInspectModel{
+		fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+			for _, m := range params.Messages {
+				for _, p := range m.Content {
+					promptText += p.Text
+				}
+			}
+			return &provider.GenerateResult{
+				Text:         `{"file":"src/main.go","old_str":"var x = 1","new_str":"var x = 2","reasoning":"ok"}`,
+				FinishReason: provider.FinishStop,
+			}, nil
+		},
+	}
+
+	res, err := (tools.FixCode{
+		WorkspaceRoot: ws,
+		Model:         model,
+		ProviderName:  "mistral",
+		SessionDir:    sessDir,
+	}).Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %s", res.Error)
+	}
+	if strings.Contains(promptText, "SYMLINK_SECRET_MARKER") {
+		t.Fatalf("prompt leaked symlinked sibling/subfile content:\n%s", promptText)
+	}
+	if !strings.Contains(promptText, "Contents of src/main.go:") {
+		t.Fatalf("expected src/main.go contents in prompt, got:\n%s", promptText)
+	}
+}

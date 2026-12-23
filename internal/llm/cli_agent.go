@@ -78,6 +78,7 @@ func (execAgentCommandRunner) Run(ctx context.Context, dir string, env []string,
 	if isCmdShim {
 		configureCmdShim(cmd, name, args)
 	}
+	configureCmdProcess(cmd)
 	cmd.Dir = dir
 	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = append(os.Environ(), env...)

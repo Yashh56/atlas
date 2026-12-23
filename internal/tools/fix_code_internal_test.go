@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,5 +28,83 @@ func TestRestoreSnapshots_ReportsErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "restore ") || !strings.Contains(err.Error(), blockedPath) {
 		t.Fatalf("unexpected error message: %v", err)
+	}
+}
+
+func TestRestoreSnapshots_RetainsBackupWhenTargetRestoreFails(t *testing.T) {
+	dir := t.TempDir()
+	blockedPath := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(blockedPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(dir, "backup.bak")
+	backupData := []byte("recovery data")
+	if err := os.WriteFile(backupPath, backupData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := restoreSnapshots([]fileSnapshot{
+		{
+			absPath:      blockedPath,
+			exists:       true,
+			content:      []byte("original"),
+			perm:         0o644,
+			backupPath:   backupPath,
+			backupExists: false,
+		},
+	})
+	if err == nil {
+		t.Fatal("expected error when restoring over a directory, got nil")
+	}
+	if !strings.Contains(err.Error(), "retained recovery backup") || !strings.Contains(err.Error(), backupPath) {
+		t.Fatalf("expected error mentioning retained backup %s, got: %v", backupPath, err)
+	}
+	got, readErr := os.ReadFile(backupPath)
+	if readErr != nil {
+		t.Fatalf("expected recovery backup to be retained on disk, got error: %v", readErr)
+	}
+	if !bytes.Equal(got, backupData) {
+		t.Fatalf("backup content = %q, want %q", got, backupData)
+	}
+}
+
+func TestReadFileBounded(t *testing.T) {
+	dir := t.TempDir()
+	largePath := filepath.Join(dir, "large.txt")
+	content := bytes.Repeat([]byte("A"), 100*1024)
+	if err := os.WriteFile(largePath, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readFileBounded(largePath, 1024)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1024 {
+		t.Fatalf("len(got) = %d, want 1024", len(got))
+	}
+	if !bytes.Equal(got, content[:1024]) {
+		t.Fatalf("bounded read did not match file prefix")
+	}
+
+	smallPath := filepath.Join(dir, "small.txt")
+	small := []byte("hello")
+	if err := os.WriteFile(smallPath, small, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotSmall, err := readFileBounded(smallPath, 1024)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !bytes.Equal(gotSmall, small) {
+		t.Fatalf("got %q, want %q", gotSmall, small)
+	}
+
+	gotZero, err := readFileBounded(largePath, 0)
+	if err != nil {
+		t.Fatalf("unexpected error for maxBytes=0: %v", err)
+	}
+	if len(gotZero) != 0 {
+		t.Fatalf("expected empty slice for maxBytes=0, got %d bytes", len(gotZero))
 	}
 }

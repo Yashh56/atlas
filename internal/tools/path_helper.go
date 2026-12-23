@@ -56,6 +56,11 @@ func ResolveWorkspacePath(workspaceRoot, targetPath string) (absPath, relPath st
 	if !os.IsNotExist(err) {
 		return "", "", fmt.Errorf("failed to resolve target path %q: %w", targetPath, err)
 	}
+	if lInfo, lErr := os.Lstat(absTarget); lErr == nil && lInfo.Mode()&os.ModeSymlink != 0 {
+		return "", "", fmt.Errorf("path %q is a dangling symlink", targetPath)
+	} else if lErr != nil && !os.IsNotExist(lErr) {
+		return "", "", fmt.Errorf("failed to inspect target path %q: %w", targetPath, lErr)
+	}
 
 	ancestor := filepath.Dir(absTarget)
 	for {
@@ -69,6 +74,11 @@ func ResolveWorkspacePath(workspaceRoot, targetPath string) (absPath, relPath st
 		}
 		if !os.IsNotExist(aErr) {
 			return "", "", fmt.Errorf("failed to resolve target path %q: %w", targetPath, aErr)
+		}
+		if lInfo, lErr := os.Lstat(ancestor); lErr == nil && lInfo.Mode()&os.ModeSymlink != 0 {
+			return "", "", fmt.Errorf("path %q traverses a dangling symlink", targetPath)
+		} else if lErr != nil && !os.IsNotExist(lErr) {
+			return "", "", fmt.Errorf("failed to inspect ancestor path for %q: %w", targetPath, lErr)
 		}
 		parent := filepath.Dir(ancestor)
 		if parent == ancestor {

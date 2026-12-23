@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -633,4 +634,41 @@ func TestExecAgentCommandRunner_WindowsCmdShim(t *testing.T) {
 			t.Fatalf("unexpected stdout: %q", stdout)
 		}
 	})
+}
+
+func TestConfigureCmdProcess_SetsCancel(t *testing.T) {
+	cmd := exec.Command("example")
+	configureCmdProcess(cmd)
+
+	if cmd.Cancel == nil {
+		t.Fatal("expected cmd.Cancel to be configured")
+	}
+	if err := cmd.Cancel(); err != nil {
+		t.Fatalf("expected cmd.Cancel() to return nil when Process is nil, got: %v", err)
+	}
+}
+
+func TestExecAgentCommandRunner_CancelStopsProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	var name string
+	var args []string
+	if runtime.GOOS == "windows" {
+		name = "cmd.exe"
+		args = []string{"/d", "/c", "ping -n 30 127.0.0.1 >nul"}
+	} else {
+		name = "sh"
+		args = []string{"-c", "sleep 30 & wait"}
+	}
+
+	start := time.Now()
+	_, _, err := (execAgentCommandRunner{}).Run(ctx, t.TempDir(), nil, "", name, args...)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected cancellation error, got nil")
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("expected cancelled command to stop promptly, took %v", elapsed)
+	}
 }

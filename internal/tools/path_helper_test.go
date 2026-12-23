@@ -68,4 +68,34 @@ func TestResolveWorkspacePath(t *testing.T) {
 			t.Fatal("expected error for new file under symlinked directory pointing outside workspace")
 		}
 	})
+
+	t.Run("rejects dangling symlink target", func(t *testing.T) {
+		dangling := filepath.Join(ws, "link.go")
+		if err := os.Symlink(filepath.Join(ws, "missing.go"), dangling); err != nil {
+			t.Skipf("symlink creation not permitted: %v", err)
+		}
+		if _, _, err := tools.ResolveWorkspacePath(ws, "link.go"); err == nil {
+			t.Fatal("expected error for dangling symlink link.go")
+		}
+	})
+
+	t.Run("rejects dangling symlink escaping workspace", func(t *testing.T) {
+		dangling := filepath.Join(ws, "..new.go")
+		if err := os.Symlink(filepath.Join("..", "outside", "missing.go"), dangling); err != nil {
+			t.Skipf("symlink creation not permitted: %v", err)
+		}
+		if _, _, err := tools.ResolveWorkspacePath(ws, "..new.go"); err == nil {
+			t.Fatal("expected error for dangling symlink ..new.go")
+		}
+	})
+
+	t.Run("rejects path traversing dangling symlink ancestor", func(t *testing.T) {
+		danglingDir := filepath.Join(ws, "dead_dir")
+		if err := os.Symlink(filepath.Join(outside, "nonexistent_dir"), danglingDir); err != nil {
+			t.Skipf("symlink creation not permitted: %v", err)
+		}
+		if _, _, err := tools.ResolveWorkspacePath(ws, "dead_dir/child/new.go"); err == nil {
+			t.Fatal("expected error for path traversing dangling symlink ancestor")
+		}
+	})
 }

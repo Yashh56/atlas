@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -125,13 +126,15 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	// so the model must see its CURRENT state even if the build log points elsewhere.
 	if f.ForceIncludeFile != "" {
 		if forceAbs, forceRel, err := ResolveWorkspacePath(f.WorkspaceRoot, f.ForceIncludeFile); err == nil {
-			if content, readErr := os.ReadFile(forceAbs); readErr == nil {
-				header := fmt.Sprintf("\nCurrent contents of %s (file previously modified — read carefully before proposing old_str):\n", filepath.ToSlash(forceRel))
-				var added bool
-				fileContext, added = appendBoundedContext(fileContext, header, string(content), maxContextBytes)
-				if added {
-					primaryFileContext, _ = appendBoundedContext(primaryFileContext, header, string(content), maxContextBytes)
-					loadedPaths[forceAbs] = true
+			header := fmt.Sprintf("\nCurrent contents of %s (file previously modified — read carefully before proposing old_str):\n", filepath.ToSlash(forceRel))
+			if budget := contextContentBudget(fileContext, header, maxContextBytes); budget > len(contextTruncSuffix) {
+				if content, readErr := readFileBounded(forceAbs, int64(budget)+1); readErr == nil {
+					var added bool
+					fileContext, added = appendBoundedContext(fileContext, header, string(content), maxContextBytes)
+					if added {
+						primaryFileContext, _ = appendBoundedContext(primaryFileContext, header, string(content), maxContextBytes)
+						loadedPaths[forceAbs] = true
+					}
 				}
 			}
 		}
@@ -160,11 +163,15 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		if loadedPaths[absPath] || len(fileContext) >= maxContextBytes {
 			continue
 		}
-		contentBytes, err := os.ReadFile(absPath)
+		header := fmt.Sprintf("\nContents of %s:\n", filepath.ToSlash(relPath))
+		budget := contextContentBudget(fileContext, header, maxContextBytes)
+		if budget <= len(contextTruncSuffix) {
+			continue
+		}
+		contentBytes, err := readFileBounded(absPath, int64(budget)+1)
 		if err != nil {
 			continue
 		}
-		header := fmt.Sprintf("\nContents of %s:\n", filepath.ToSlash(relPath))
 		var added bool
 		fileContext, added = appendBoundedContext(fileContext, header, string(contentBytes), maxContextBytes)
 		if added {
@@ -187,6 +194,9 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 			for _, entry := range entries {
 				if len(fileContext) >= maxContextBytes {
 					break
+				}
+				if entry.Type()&os.ModeSymlink != 0 {
+					continue
 				}
 				if entry.IsDir() {
 					// When dirPath is workspace root, do NOT recursively walk subdirectories (src, public, etc.)
@@ -211,39 +221,54 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 						if len(fileContext) >= maxContextBytes {
 							break
 						}
-						if subEntry.IsDir() {
+						if subEntry.IsDir() || subEntry.Type()&os.ModeSymlink != 0 {
 							continue
 						}
 						ext := strings.ToLower(filepath.Ext(subEntry.Name()))
-						subAbs := filepath.Join(subDir, subEntry.Name())
-						if loadedPaths[subAbs] || !sourceExts[ext] {
+						if !sourceExts[ext] {
 							continue
 						}
-						subBytes, readErr := os.ReadFile(subAbs)
+						subAbs := filepath.Join(subDir, subEntry.Name())
+						relCandidate, relErr := filepath.Rel(f.WorkspaceRoot, subAbs)
+						if relErr != nil {
+							continue
+						}
+						resolvedSubAbs, resolvedSubRel, resolveErr := ResolveWorkspacePath(f.WorkspaceRoot, relCandidate)
+						if resolveErr != nil || loadedPaths[resolvedSubAbs] {
+							continue
+						}
+						subBytes, readErr := readFileBounded(resolvedSubAbs, 8000)
 						if readErr == nil && len(subBytes) < 8000 {
-							relSub, _ := filepath.Rel(f.WorkspaceRoot, subAbs)
-							relSub = filepath.ToSlash(relSub)
+							relSub := filepath.ToSlash(resolvedSubRel)
 							var added bool
 							fileContext, added = appendBoundedContext(fileContext, fmt.Sprintf("\nContents of %s:\n", relSub), string(subBytes), maxContextBytes)
 							if added {
-								loadedPaths[subAbs] = true
+								loadedPaths[resolvedSubAbs] = true
 							}
 						}
 					}
 					continue
 				}
 				ext := strings.ToLower(filepath.Ext(entry.Name()))
-				siblingAbs := filepath.Join(dirPath, entry.Name())
-				if loadedPaths[siblingAbs] || !sourceExts[ext] {
+				if !sourceExts[ext] {
 					continue
 				}
-				siblingBytes, readErr := os.ReadFile(siblingAbs)
+				siblingAbs := filepath.Join(dirPath, entry.Name())
+				relCandidate, relErr := filepath.Rel(f.WorkspaceRoot, siblingAbs)
+				if relErr != nil {
+					continue
+				}
+				resolvedSibAbs, resolvedSibRel, resolveErr := ResolveWorkspacePath(f.WorkspaceRoot, relCandidate)
+				if resolveErr != nil || loadedPaths[resolvedSibAbs] {
+					continue
+				}
+				siblingBytes, readErr := readFileBounded(resolvedSibAbs, 8000)
 				if readErr == nil && len(siblingBytes) < 8000 {
-					relSiblingPath := filepath.ToSlash(filepath.Join(filepath.Dir(filePath), entry.Name()))
+					relSiblingPath := filepath.ToSlash(resolvedSibRel)
 					var added bool
 					fileContext, added = appendBoundedContext(fileContext, fmt.Sprintf("\nContents of %s:\n", relSiblingPath), string(siblingBytes), maxContextBytes)
 					if added {
-						loadedPaths[siblingAbs] = true
+						loadedPaths[resolvedSibAbs] = true
 					}
 				}
 			}
@@ -252,11 +277,14 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		// Always include package.json if this is a JS/TS/config file and we haven't already
 		if len(fileContext) < maxContextBytes {
 			if pkgJSON, _, pkgPathErr := ResolveWorkspacePath(f.WorkspaceRoot, "package.json"); pkgPathErr == nil && !loadedPaths[pkgJSON] {
-				if pkgBytes, pkgErr := os.ReadFile(pkgJSON); pkgErr == nil {
-					var added bool
-					fileContext, added = appendBoundedContext(fileContext, "\nContents of package.json:\n", string(pkgBytes), maxContextBytes)
-					if added {
-						loadedPaths[pkgJSON] = true
+				header := "\nContents of package.json:\n"
+				if budget := contextContentBudget(fileContext, header, maxContextBytes); budget > len(contextTruncSuffix) {
+					if pkgBytes, pkgErr := readFileBounded(pkgJSON, int64(budget)+1); pkgErr == nil {
+						var added bool
+						fileContext, added = appendBoundedContext(fileContext, header, string(pkgBytes), maxContextBytes)
+						if added {
+							loadedPaths[pkgJSON] = true
+						}
 					}
 				}
 			}
@@ -751,16 +779,19 @@ type fileSnapshot struct {
 func restoreSnapshots(snapshots []fileSnapshot) error {
 	var errs []error
 	for _, snap := range snapshots {
+		targetRestoreFailed := false
 		if snap.exists {
 			perm := snap.perm
 			if perm == 0 {
 				perm = 0o644
 			}
 			if err := os.WriteFile(snap.absPath, snap.content, perm); err != nil {
+				targetRestoreFailed = true
 				errs = append(errs, fmt.Errorf("restore %s: %w", snap.absPath, err))
 			}
 		} else {
 			if err := os.Remove(snap.absPath); err != nil && !os.IsNotExist(err) {
+				targetRestoreFailed = true
 				errs = append(errs, fmt.Errorf("remove %s: %w", snap.absPath, err))
 			}
 		}
@@ -775,6 +806,8 @@ func restoreSnapshots(snapshots []fileSnapshot) error {
 				} else if err := os.WriteFile(snap.backupPath, snap.backupContent, perm); err != nil {
 					errs = append(errs, fmt.Errorf("restore backup %s: %w", snap.backupPath, err))
 				}
+			} else if targetRestoreFailed {
+				errs = append(errs, fmt.Errorf("retained recovery backup %s after target restore failed", snap.backupPath))
 			} else {
 				if err := os.Remove(snap.backupPath); err != nil && !os.IsNotExist(err) {
 					errs = append(errs, fmt.Errorf("remove backup %s: %w", snap.backupPath, err))
@@ -785,27 +818,45 @@ func restoreSnapshots(snapshots []fileSnapshot) error {
 	return errors.Join(errs...)
 }
 
-func appendBoundedContext(current, header, content string, maxBytes int) (string, bool) {
-	rem := maxBytes - len(current)
-	if rem <= 0 {
-		return current, false
-	}
-	const openFence = "```\n"
-	const closeFence = "\n```\n"
-	const truncSuffix = "\n... [truncated]"
+const (
+	contextOpenFence   = "```\n"
+	contextCloseFence  = "\n```\n"
+	contextTruncSuffix = "\n... [truncated]"
+)
 
-	overhead := len(header) + len(openFence) + len(closeFence)
-	if overhead >= rem {
+func contextContentBudget(current, header string, maxBytes int) int {
+	rem := maxBytes - len(current)
+	overhead := len(header) + len(contextOpenFence) + len(contextCloseFence)
+	if rem <= overhead {
+		return 0
+	}
+	return rem - overhead
+}
+
+func readFileBounded(path string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func appendBoundedContext(current, header, content string, maxBytes int) (string, bool) {
+	budget := contextContentBudget(current, header, maxBytes)
+	if budget <= 0 {
 		return current, false
 	}
-	budget := rem - overhead
 	if len(content) > budget {
-		if budget <= len(truncSuffix) {
+		if budget <= len(contextTruncSuffix) {
 			return current, false
 		}
-		content = content[:budget-len(truncSuffix)] + truncSuffix
+		content = content[:budget-len(contextTruncSuffix)] + contextTruncSuffix
 	}
-	return current + header + openFence + content + closeFence, true
+	return current + header + contextOpenFence + content + contextCloseFence, true
 }
 
 func isTokenOrRateLimitError(err error) bool {
