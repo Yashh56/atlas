@@ -33,8 +33,15 @@ type FixCode struct {
 	Model            llm.Model // was: Client llm.Client
 	ProviderName     string    // e.g. "mistral", "groq", "openai" — used to skip incompatible paths
 	SessionDir       string    // needed to load project.json and build.json
-	LastPatchError   string    // set by orchestrator when the previous patch application failed
-	ForceIncludeFile string    // always include this file in context (e.g. the file last modified)
+	LastPatchError   string       // set by orchestrator when the previous patch application failed
+	ForceIncludeFile string       // always include this file in context (e.g. the file last modified)
+	OnStatus         func(string) // optional progress callback for CLI status updates
+}
+
+func (f FixCode) reportStatus(msg string) {
+	if f.OnStatus != nil {
+		f.OnStatus(msg)
+	}
 }
 
 func (f FixCode) Name() string { return "fix_code" }
@@ -66,6 +73,7 @@ type FixResponse struct {
 
 func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult, error) {
 	start := time.Now()
+	f.reportStatus("Reading build log and failing files...")
 
 	// 1. Load skill file. Project-specific override takes precedence, fallback to embedded skill.
 	var systemPrompt string
@@ -358,7 +366,22 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 		return fRes, &tRes.TotalUsage, nil
 	}
 
+	modelLabel := f.ProviderName
+	if f.Model != nil && f.Model.ModelID() != "" {
+		modelLabel = f.Model.ModelID()
+	}
+	llmStatusMsg := func() string {
+		if f.LastPatchError != "" {
+			return fmt.Sprintf("Retrying %s after patch mismatch...", modelLabel)
+		}
+		if isResumed {
+			return fmt.Sprintf("Resuming %s session with new build errors...", modelLabel)
+		}
+		return fmt.Sprintf("Waiting for %s to propose a fix...", modelLabel)
+	}
+
 	if !skipStructured {
+		f.reportStatus(llmStatusMsg())
 		llmCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 
@@ -400,6 +423,7 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	//  - The structured call failed with a known incompatibility or timeout
 	needsFallback := skipStructured || (genErr != nil && (strings.Contains(genErr.Error(), "json mode cannot be combined with tool/function calling") || strings.Contains(strings.ToLower(genErr.Error()), "json mode") || strings.Contains(strings.ToLower(genErr.Error()), "max steps") || strings.Contains(genErr.Error(), "parsing structured output") || strings.Contains(genErr.Error(), "reasoning_content is unsupported") || strings.Contains(genErr.Error(), "reasoning_content") || strings.Contains(genErr.Error(), "context deadline exceeded")))
 	if needsFallback {
+		f.reportStatus(llmStatusMsg())
 		// Use GenerateText to bypass the strict JSON Schema + Tools conflict.
 		// Tools are disabled here to avoid provider-specific bugs (like Groq rejecting reasoning_content in tool-call history).
 		// We use a clean system prompt to ensure the model doesn't hallucinate tool calls based on the original skill prompt.
@@ -642,6 +666,17 @@ func (f FixCode) Execute(ctx context.Context, sess *session.Session) (ToolResult
 	}
 
 	// 5. Apply all exact-match edits across all target files atomically
+	var targetNames string
+	if len(filePatches) > 2 {
+		targetNames = fmt.Sprintf("%d files", len(filePatches))
+	} else {
+		names := make([]string, 0, len(filePatches))
+		for _, fp := range filePatches {
+			names = append(names, fp.File)
+		}
+		targetNames = strings.Join(names, ", ")
+	}
+	f.reportStatus(fmt.Sprintf("Applying patch to %s...", targetNames))
 	for _, fp := range filePatches {
 		t, _, resolveErr := ResolveWorkspacePath(f.WorkspaceRoot, fp.File)
 		snapIdx, hasSnap := snapIdxByAbs[t]

@@ -1159,3 +1159,96 @@ func TestFixCode_MultiFileFailureRollsBackOnlyTouchedFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestFixCode_OnStatusReportsPhases(t *testing.T) {
+	t.Run("fresh call reports reading, waiting, and applying patch in order", func(t *testing.T) {
+		ws := t.TempDir()
+		sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+		os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+		state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+		logPath := filepath.Join(sessDir, "logs", "build.log")
+		os.WriteFile(logPath, []byte("main.go:1: err"), 0o644)
+		state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+		os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\nvar x = 1\n"), 0o644)
+
+		var statuses []string
+		model := &fakeLanguageModel{
+			response: `{"file":"main.go","old_str":"var x = 1","new_str":"var x = 2","reasoning":"fix"}`,
+		}
+
+		res, err := (tools.FixCode{
+			WorkspaceRoot: ws,
+			Model:         model,
+			SessionDir:    sessDir,
+			OnStatus: func(msg string) {
+				statuses = append(statuses, msg)
+			},
+		}).Execute(context.Background(), &session.Session{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Success {
+			t.Fatalf("expected success, got error: %s", res.Error)
+		}
+		if len(statuses) != 3 {
+			t.Fatalf("expected 3 status updates, got %d: %v", len(statuses), statuses)
+		}
+		if !strings.Contains(statuses[0], "Reading build log") {
+			t.Errorf("statuses[0] = %q, want reading phase", statuses[0])
+		}
+		if !strings.Contains(statuses[1], "Waiting for fake-model") {
+			t.Errorf("statuses[1] = %q, want waiting phase", statuses[1])
+		}
+		if !strings.Contains(statuses[2], "Applying patch to main.go") {
+			t.Errorf("statuses[2] = %q, want applying patch phase", statuses[2])
+		}
+	})
+
+	t.Run("resumed call reports resuming phase", func(t *testing.T) {
+		ws := t.TempDir()
+		sessDir := filepath.Join(ws, ".atlas", "sessions", "test_sess")
+		os.MkdirAll(filepath.Join(sessDir, "logs"), 0o755)
+
+		state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+		logPath := filepath.Join(sessDir, "logs", "build.log")
+		os.WriteFile(logPath, []byte("main.go:1: err"), 0o644)
+		state.SaveJSON(sessDir, "build.json", map[string]interface{}{"log_path": logPath})
+		os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\nvar x = 1\n"), 0o644)
+
+		var statuses []string
+		model := &fakeResumingModel{
+			hasSession: true,
+			fakeInspectModel: fakeInspectModel{
+				fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+					return &provider.GenerateResult{
+						Text:         `{"files":[{"file":"main.go","patches":[{"old_str":"var x = 1","new_str":"var x = 2"}]}],"reasoning":"fix"}`,
+						FinishReason: provider.FinishStop,
+					}, nil
+				},
+			},
+		}
+
+		res, err := (tools.FixCode{
+			WorkspaceRoot: ws,
+			Model:         model,
+			ProviderName:  "cli:claude",
+			SessionDir:    sessDir,
+			OnStatus: func(msg string) {
+				statuses = append(statuses, msg)
+			},
+		}).Execute(context.Background(), &session.Session{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Success {
+			t.Fatalf("expected success, got error: %s", res.Error)
+		}
+		if len(statuses) != 3 {
+			t.Fatalf("expected 3 status updates, got %d: %v", len(statuses), statuses)
+		}
+		if !strings.Contains(statuses[1], "Resuming ") {
+			t.Errorf("statuses[1] = %q, want resuming phase", statuses[1])
+		}
+	})
+}

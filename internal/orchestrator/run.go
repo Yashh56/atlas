@@ -921,16 +921,25 @@ func executeBuildLoop(
 		// Deterministic Auto-Fix: If it's just missing dependencies, bypass the LLM and fix natively (at most once)
 		if !deterministicInstallAttempted && framework == "go" && (strings.Contains(errorMsg, "missing go.sum entry") || strings.Contains(errorMsg, "no required module provides package")) {
 			deterministicInstallAttempted = true
+			var tidyStart time.Time
+			var tidySpinner *cliutil.Spinner
 			if !opts.JSONMode {
-				fmt.Printf("%s Missing dependencies detected. Running 'go mod tidy'...\n", styleArrow)
+				tidyStart = time.Now()
+				tidySpinner = cliutil.StartSpinner("Missing dependencies detected — running 'go mod tidy'...")
 			}
 			tidyCmd := tools.RunCommand{Command: "go", Args: []string{"mod", "tidy"}, Dir: ws.Root}
 			tidyRes, _ := tidyCmd.Execute(ctx, sess)
+			if tidySpinner != nil {
+				tidySpinner.Stop()
+			}
 			if tidyRes.Success {
 				if !opts.JSONMode {
-					fmt.Printf("%s Dependencies resolved. Rebuilding...\n", styleArrow)
+					fmt.Printf("%s Dependencies resolved (go mod tidy, %.1fs). Rebuilding...\n", styleCheck, time.Since(tidyStart).Seconds())
 				}
 				continue
+			}
+			if !opts.JSONMode {
+				fmt.Printf("%s Could not resolve dependencies with 'go mod tidy' (%.1fs)\n", styleCross, time.Since(tidyStart).Seconds())
 			}
 		}
 
@@ -941,16 +950,25 @@ func executeBuildLoop(
 			strings.Contains(errorMsg, "ELIFECYCLE") ||
 			strings.Contains(errorMsg, "vite: not found")) {
 			deterministicInstallAttempted = true
+			var installStart time.Time
+			var installSpinner *cliutil.Spinner
 			if !opts.JSONMode {
-				fmt.Printf("%s Missing dependencies or CLI binary detected. Running '%s install'...\n", styleArrow, packageManager)
+				installStart = time.Now()
+				installSpinner = cliutil.StartSpinner(fmt.Sprintf("Missing dependencies detected — running '%s install'...", packageManager))
 			}
 			installCmd := tools.RunCommand{Command: packageManager, Args: []string{"install"}, Dir: ws.Root}
 			installRes, _ := installCmd.Execute(ctx, sess)
+			if installSpinner != nil {
+				installSpinner.Stop()
+			}
 			if installRes.Success {
 				if !opts.JSONMode {
-					fmt.Printf("%s Dependencies resolved. Rebuilding...\n", styleArrow)
+					fmt.Printf("%s Dependencies resolved (%s install, %.1fs). Rebuilding...\n", styleCheck, packageManager, time.Since(installStart).Seconds())
 				}
 				continue
+			}
+			if !opts.JSONMode {
+				fmt.Printf("%s Could not resolve dependencies with '%s install' (%.1fs)\n", styleCross, packageManager, time.Since(installStart).Seconds())
 			}
 		}
 
@@ -1034,15 +1052,24 @@ func executeBuildLoop(
 		// safety valve against infinite LLM loops.
 		llmFixAttempts := 0
 		for llmFixAttempts < maxLLMFixes && totalLLMFixes < maxTotalLLMFixes {
-			if !opts.JSONMode {
-				fmt.Printf("%s Attempting automatic fix...\n", styleArrow)
-			}
 			planner.CurrentStep = "fix_code"
 			_ = SavePlanner(sessDir, planner)
 
 			fixProviderName := providerName
 			if opts.AgentOverride != "" {
 				fixProviderName = "cli:" + strings.ToLower(strings.TrimSpace(opts.AgentOverride))
+			}
+
+			modelLabel := fixProviderName
+			if llmModel != nil && llmModel.ModelID() != "" {
+				modelLabel = llmModel.ModelID()
+			}
+
+			var fixStart time.Time
+			var fixSpinner *cliutil.Spinner
+			if !opts.JSONMode {
+				fixStart = time.Now()
+				fixSpinner = cliutil.StartSpinner(fmt.Sprintf("Preparing fix with %s...", modelLabel))
 			}
 
 			fixTool := tools.FixCode{
@@ -1052,8 +1079,16 @@ func executeBuildLoop(
 				SessionDir:       sessDir,
 				LastPatchError:   lastPatchError,
 				ForceIncludeFile: forceIncludeFile,
+				OnStatus: func(msg string) {
+					if fixSpinner != nil {
+						fixSpinner.UpdateMessage(msg)
+					}
+				},
 			}
 			fixRes, err := fixTool.Execute(ctx, sess)
+			if fixSpinner != nil {
+				fixSpinner.Stop()
+			}
 			if err != nil {
 				return fmt.Errorf("orchestrator: fix_code: %w", err)
 			}
@@ -1067,6 +1102,7 @@ func executeBuildLoop(
 				lastPatchError = ""
 				patchApplied = true
 				if !opts.JSONMode {
+					fmt.Printf("%s Fix applied by %s (%.1fs)\n", styleCheck, modelLabel, time.Since(fixStart).Seconds())
 					fmt.Printf("  %s\n\n", fixRes.Output)
 				}
 				planner.Completed = append(planner.Completed, "fix_code")
@@ -1120,7 +1156,7 @@ func executeBuildLoop(
 		}
 
 		if !opts.JSONMode {
-			fmt.Printf("%s Rebuilding...\n", styleArrow)
+			fmt.Printf("%s Rebuilding with applied fix...\n", styleArrow)
 		}
 	} // end outer for loop
 
