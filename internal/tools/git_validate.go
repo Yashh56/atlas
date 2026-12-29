@@ -71,8 +71,12 @@ func (g GitValidate) Execute(ctx context.Context, s *session.Session) (ToolResul
 
 	var gb gitBlock
 
-	// Branch.
-	if out, ok := run("rev-parse", "--abbrev-ref", "HEAD"); ok && out != "" {
+	// Branch. Prefer symbolic-ref so unborn branches (zero commits) are preserved;
+	// fall back to rev-parse for detached HEAD.
+	if out, ok := run("symbolic-ref", "--short", "-q", "HEAD"); ok && out != "" {
+		v := out
+		gb.Branch = &v
+	} else if out, ok := run("rev-parse", "--abbrev-ref", "HEAD"); ok && out != "" {
 		v := out
 		gb.Branch = &v
 	}

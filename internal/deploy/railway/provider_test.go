@@ -420,7 +420,7 @@ func TestRailwayProvider_WaitForDeploymentReady_LiveHTTP(t *testing.T) {
 		HTTPClient: server.Client(),
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), server.URL)
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), server.URL, "")
 	if err != nil {
 		t.Fatalf("expected nil error on HTTP 200, got: %v", err)
 	}
@@ -441,7 +441,7 @@ func TestRailwayProvider_WaitForDeploymentReady_FailedStatus(t *testing.T) {
 		Runner: runner,
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable")
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "")
 	if err == nil {
 		t.Fatal("expected error on CRASHED status, got nil")
 	}
@@ -467,7 +467,7 @@ func TestRailwayProvider_WaitForDeploymentReady_Timeout(t *testing.T) {
 		PollTimeout:  25 * time.Millisecond,
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable")
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "")
 	if err != nil {
 		t.Fatalf("expected nil error on timeout, got: %v", err)
 	}
@@ -481,11 +481,13 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 	cases := []struct {
-		name    string
-		env     string
-		wantEnv bool
+		name      string
+		env       string
+		serviceID string
+		wantEnv   bool
 	}{
 		{name: "preview passes --environment preview", env: "preview", wantEnv: true},
+		{name: "preview with service ID scopes domain lookup", env: "preview", serviceID: "svc_456", wantEnv: true},
 		{name: "production omits --environment", env: "production", wantEnv: false},
 	}
 
@@ -493,11 +495,16 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sessDir := t.TempDir()
 			wsDir := t.TempDir()
-			_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			proj := map[string]any{
 				"railway_project_id": "proj_123",
-			})
+			}
+			if tc.serviceID != "" {
+				proj["railway_service_id"] = tc.serviceID
+			}
+			_ = state.SaveJSON(sessDir, "project.json", proj)
 
 			var upArgs []string
+			var domainArgs []string
 			runner := &fakeRunnerDynamic{
 				lookPaths: map[string]bool{"railway": true},
 				runFn: func(dir string, name string, args ...string) (string, error) {
@@ -508,10 +515,8 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 						upArgs = append([]string(nil), args...)
 						return "Deployed", nil
 					}
-					if args[0] == "deployment" {
-						return `[{"id":"dep_prev_1"}]`, nil
-					}
 					if args[0] == "domain" {
+						domainArgs = append([]string(nil), args...)
 						return "https://my-service.up.railway.app", nil
 					}
 					return "", errors.New("unexpected args")
@@ -538,15 +543,21 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Deploy failed: %v", err)
 			}
-			cmdLine := strings.Join(upArgs, " ")
-			hasPreview := strings.Contains(cmdLine, "--environment preview")
-			if hasPreview != tc.wantEnv {
-				t.Errorf("up args = %q, want --environment preview = %v", cmdLine, tc.wantEnv)
+			upCmd := strings.Join(upArgs, " ")
+			if hasPreview := strings.Contains(upCmd, "--environment preview"); hasPreview != tc.wantEnv {
+				t.Errorf("up args = %q, want --environment preview = %v", upCmd, tc.wantEnv)
+			}
+			domainCmd := strings.Join(domainArgs, " ")
+			if hasPreview := strings.Contains(domainCmd, "--environment preview"); hasPreview != tc.wantEnv {
+				t.Errorf("domain args = %q, want --environment preview = %v", domainCmd, tc.wantEnv)
+			}
+			if tc.serviceID != "" {
+				wantSvc := "--service " + tc.serviceID
+				if !strings.Contains(domainCmd, wantSvc) {
+					t.Errorf("domain args = %q, want %q", domainCmd, wantSvc)
+				}
 			}
 			if tc.env == "preview" {
-				if dep.ProviderRef != "dep_prev_1" {
-					t.Errorf("expected ProviderRef dep_prev_1, got %q", dep.ProviderRef)
-				}
 				if dep.ProjectID != "proj_123" {
 					t.Errorf("expected ProjectID proj_123, got %q", dep.ProjectID)
 				}
@@ -565,17 +576,20 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 			"railway_service_id": "svc_456",
 		})
 
+		var pollStatusArgs []string
+		statusCalls := 0
 		runner := &fakeRunnerDynamic{
 			lookPaths: map[string]bool{"railway": true},
 			runFn: func(dir string, name string, args ...string) (string, error) {
 				if args[0] == "status" {
+					statusCalls++
+					if statusCalls >= 2 {
+						pollStatusArgs = append([]string(nil), args...)
+					}
 					return "Project: proj_123\nDeployment Status: CRASHED", nil
 				}
 				if args[0] == "up" {
 					return "Deployed", nil
-				}
-				if args[0] == "deployment" {
-					return `[{"id":"dep_prev_crash"}]`, nil
 				}
 				if args[0] == "domain" {
 					return "https://my-service.up.railway.app", nil
@@ -604,10 +618,13 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "railway deployment failed in cloud") {
 			t.Fatalf("expected cloud failure error, got: %v", err)
 		}
+		if got := strings.Join(pollStatusArgs, " "); got != "status --environment preview" {
+			t.Errorf("poll status args = %q, want %q", got, "status --environment preview")
+		}
 		if dep == nil {
 			t.Fatal("expected partial preview deployment to be returned on readiness failure")
 		}
-		if dep.ProviderRef != "dep_prev_crash" || dep.ProjectID != "proj_123" || dep.ServiceID != "svc_456" || dep.Environment != "preview" {
+		if dep.ProjectID != "proj_123" || dep.ServiceID != "svc_456" || dep.Environment != "preview" {
 			t.Errorf("unexpected partial deployment: %+v", dep)
 		}
 		if dep.URL != "https://my-service.up.railway.app" {
@@ -616,130 +633,9 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 	})
 }
 
-func TestRailwayProvider_DeletePreview(t *testing.T) {
-	t.Run("without ServiceID", func(t *testing.T) {
-		sessDir := t.TempDir()
-		wsDir := t.TempDir()
-
-		var downArgs []string
-		runner := &fakeRunnerDynamic{
-			runFn: func(dir string, name string, args ...string) (string, error) {
-				if name != "railway" {
-					t.Fatalf("unexpected command %q", name)
-				}
-				if args[0] == "deployment" {
-					return `[{"id":"dep_prev_1"}]`, nil
-				}
-				downArgs = append([]string(nil), args...)
-				return "done", nil
-			},
-		}
-
-		p := &RailwayProvider{Runner: runner}
-		err := p.DeletePreview(context.Background(), &deploy.Deployment{
-			Provider:    "railway",
-			ProjectID:   "proj_123",
-			Environment: "preview",
-			ProviderRef: "dep_prev_1",
-		}, deploy.DeployInput{
-			WorkspaceRoot: wsDir,
-			SessionDir:    sessDir,
-		})
-		if err != nil {
-			t.Fatalf("DeletePreview failed: %v", err)
-		}
-		want := "down --environment preview --yes --project proj_123"
-		if got := strings.Join(downArgs, " "); got != want {
-			t.Errorf("got args %q, want %q", got, want)
-		}
-	})
-
-	t.Run("with ServiceID", func(t *testing.T) {
-		sessDir := t.TempDir()
-		wsDir := t.TempDir()
-
-		var downArgs []string
-		runner := &fakeRunnerDynamic{
-			runFn: func(dir string, name string, args ...string) (string, error) {
-				if name != "railway" {
-					t.Fatalf("unexpected command %q", name)
-				}
-				if args[0] == "deployment" {
-					return `[{"id":"dep_prev_1"}]`, nil
-				}
-				downArgs = append([]string(nil), args...)
-				return "done", nil
-			},
-		}
-
-		p := &RailwayProvider{Runner: runner}
-		err := p.DeletePreview(context.Background(), &deploy.Deployment{
-			Provider:    "railway",
-			ProjectID:   "proj_123",
-			ServiceID:   "svc-999",
-			Environment: "preview",
-			ProviderRef: "dep_prev_1",
-		}, deploy.DeployInput{
-			WorkspaceRoot: wsDir,
-			SessionDir:    sessDir,
-		})
-		if err != nil {
-			t.Fatalf("DeletePreview failed: %v", err)
-		}
-		want := "down --environment preview --yes --project proj_123 --service svc-999"
-		if got := strings.Join(downArgs, " "); got != want {
-			t.Errorf("got args %q, want %q", got, want)
-		}
-	})
-
-	t.Run("mismatched latest deployment ID refuses down", func(t *testing.T) {
-		downCalled := false
-		runner := &fakeRunnerDynamic{
-			runFn: func(dir string, name string, args ...string) (string, error) {
-				if args[0] == "deployment" {
-					return `[{"id":"dep_other_2"}]`, nil
-				}
-				if args[0] == "down" {
-					downCalled = true
-				}
-				return "", nil
-			},
-		}
-
-		p := &RailwayProvider{Runner: runner}
-		err := p.DeletePreview(context.Background(), &deploy.Deployment{
-			Provider:    "railway",
-			ProjectID:   "proj_123",
-			ServiceID:   "svc-999",
-			Environment: "preview",
-			ProviderRef: "dep_prev_1",
-		}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
-		if err == nil || !strings.Contains(err.Error(), "does not match recorded preview") {
-			t.Fatalf("expected mismatch error, got: %v", err)
-		}
-		if downCalled {
-			t.Fatal("railway down must not be called when latest deployment ID does not match")
-		}
-	})
-
-	t.Run("missing or non-preview environment refuses down", func(t *testing.T) {
-		runner := &fakeRunnerDynamic{
-			runFn: func(dir string, name string, args ...string) (string, error) {
-				t.Fatalf("runner must not be called for invalid environment, got %v", args)
-				return "", nil
-			},
-		}
-		p := &RailwayProvider{Runner: runner}
-		for _, env := range []string{"", "production", "staging"} {
-			err := p.DeletePreview(context.Background(), &deploy.Deployment{
-				Provider:    "railway",
-				ProjectID:   "proj_123",
-				Environment: env,
-				ProviderRef: "dep_prev_1",
-			}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
-			if err == nil || !strings.Contains(err.Error(), "refusing to delete deployment with environment") {
-				t.Errorf("env=%q: expected refusal error, got %v", env, err)
-			}
-		}
-	})
+func TestRailwayProvider_NotPreviewDeleter(t *testing.T) {
+	var p deploy.Provider = &RailwayProvider{}
+	if _, ok := p.(deploy.PreviewDeleter); ok {
+		t.Fatal("RailwayProvider must not implement deploy.PreviewDeleter")
+	}
 }

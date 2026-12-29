@@ -480,7 +480,7 @@ atlas preview delete [path] [flags]
 
 | Flag | Description |
 |------|-------------|
-| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `railway`). If omitted, `provider` from `atlas.yaml` takes precedence; single-record fallback from `.atlas/last_preview.json` applies only when no provider is configured |
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`; `railway` is not supported because `railway down` cannot bind deletion to a specific deployment ID). If omitted, `provider` from `atlas.yaml` takes precedence; single-record fallback from `.atlas/last_preview.json` applies only when no provider is configured |
 | `--dir <path>` | Target subdirectory within a monorepo |
 | `--workspace <name>` | Target package name within a monorepo |
 | `--yes`, `-y` | Confirm deletion non-interactively (required when running in CI or with `--json`) |

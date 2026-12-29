@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Yashh56/atlas/internal/session"
+	"github.com/Yashh56/atlas/internal/state"
 	"github.com/Yashh56/atlas/internal/tools"
 )
 
@@ -247,5 +249,42 @@ func TestGitValidate_NonRenderSkipsPushCheck(t *testing.T) {
 	
 	if !result.Success {
 		t.Fatalf("expected Success=true because provider != render, got Error=%q", result.Error)
+	}
+}
+
+func TestGitValidate_UnbornBranch(t *testing.T) {
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+
+	// Explicitly set an unborn branch name with zero commits.
+	rc := tools.RunCommand{Command: "git", Args: []string{"checkout", "-b", "feature/unborn"}, Dir: dir}
+	if res, err := rc.Execute(context.Background(), &session.Session{}); err != nil || !res.Success {
+		t.Fatalf("git checkout -b failed: %s %v", res.Output, err)
+	}
+
+	sessDir := t.TempDir()
+	tool := tools.GitValidate{WorkspaceRoot: dir, GitRoot: dir, SessionDir: sessDir}
+	result, err := tool.Execute(context.Background(), &session.Session{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("expected Success=true, got Error=%q", result.Error)
+	}
+
+	data, err := state.LoadJSONBytes(sessDir, "project.json")
+	if err != nil {
+		t.Fatalf("failed to load project.json: %v", err)
+	}
+	var proj struct {
+		Git struct {
+			Branch *string `json:"branch"`
+		} `json:"git"`
+	}
+	if err := json.Unmarshal(data, &proj); err != nil {
+		t.Fatalf("failed to unmarshal project.json: %v", err)
+	}
+	if proj.Git.Branch == nil || *proj.Git.Branch != "feature/unborn" {
+		t.Errorf("expected unborn branch %q, got %v", "feature/unborn", proj.Git.Branch)
 	}
 }

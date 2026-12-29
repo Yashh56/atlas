@@ -229,6 +229,9 @@ func Run(ctx context.Context, workspacePath, providerName string, opts RunOption
 		if envErr != nil {
 			return envErr
 		}
+		if envWarn == "" && opts.EnvironmentOverride == "" && strings.TrimSpace(branch) == "" && ws.GitRoot != "" {
+			envWarn = "could not determine git branch; defaulting deployment environment to production"
+		}
 		if envWarn != "" {
 			if opts.JSONMode {
 				fmt.Fprintf(os.Stderr, "warning: %s\n", envWarn)
