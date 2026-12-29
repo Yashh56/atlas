@@ -467,6 +467,35 @@ atlas logs [path] [flags]
 
 ---
 
+## `atlas preview delete`
+
+Delete the last recorded preview deployment tracked in `.atlas/last_preview.json` without touching production or `.atlas/last_healthy.json`.
+
+```bash
+atlas preview delete [path] [flags]
+# Alias: atlas preview rm [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `railway`). If omitted, `provider` from `atlas.yaml` takes precedence; single-record fallback from `.atlas/last_preview.json` applies only when no provider is configured |
+| `--dir <path>` | Target subdirectory within a monorepo |
+| `--workspace <name>` | Target package name within a monorepo |
+| `--yes`, `-y` | Confirm deletion non-interactively (required when running in CI or with `--json`) |
+| `--json` | Emit machine-readable `PreviewDeleteSummary` JSON |
+
+```bash
+# Interactive confirmation
+$ atlas preview delete ./apps/web --provider vercel
+
+# Non-interactive CI cleanup
+$ atlas preview rm . --provider netlify --yes --json
+```
+
+---
+
 ## `atlas rollback`
 
 Roll back a live deployment to the last healthy deployment recorded in `.atlas/last_healthy.json`, and verify health afterward.

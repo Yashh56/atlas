@@ -154,7 +154,7 @@ func Rollback(ctx context.Context, workspacePath string, opts RollbackOptions) (
 		}
 	}
 
-	provider, token, err := resolveRollbackProvider(ctx, ws.Root, providerName, opts, out)
+	provider, token, err := resolveProviderWithAuth(ctx, ws.Root, providerName, opts.Registry, opts.IsInteractive, opts.JSONMode, in, out)
 	if err != nil {
 		return summary, err
 	}
@@ -195,25 +195,32 @@ func Rollback(ctx context.Context, workspacePath string, opts RollbackOptions) (
 	return summary, nil
 }
 
-func resolveRollbackProvider(
+func defaultDeployRegistry() *deploy.Registry {
+	registry := deploy.NewRegistry()
+	registry.Register(&vercel.VercelProvider{})
+	registry.Register(&render.RenderProvider{})
+	registry.Register(&netlify.NetlifyProvider{})
+	registry.Register(&railway.RailwayProvider{})
+	return registry
+}
+
+func resolveProviderWithAuth(
 	ctx context.Context,
 	wsRoot string,
 	providerName string,
-	opts RollbackOptions,
+	registry *deploy.Registry,
+	isInteractive bool,
+	jsonMode bool,
+	in io.Reader,
 	out io.Writer,
 ) (deploy.Provider, string, error) {
-	registry := opts.Registry
 	var token string
 
 	if registry == nil {
-		registry = deploy.NewRegistry()
-		registry.Register(&vercel.VercelProvider{})
-		registry.Register(&render.RenderProvider{})
-		registry.Register(&netlify.NetlifyProvider{})
-		registry.Register(&railway.RailwayProvider{})
+		registry = defaultDeployRegistry()
 
 		store, storeErr := credentials.Open()
-		if storeErr != nil && !opts.JSONMode {
+		if storeErr != nil && !jsonMode {
 			fmt.Fprintf(out, "%s Could not open credential store: %v — continuing without it\n", styleWarn, storeErr)
 		}
 
@@ -223,7 +230,7 @@ func resolveRollbackProvider(
 		}
 
 		authOut := out
-		if opts.JSONMode {
+		if jsonMode {
 			authOut = io.Discard
 		}
 
@@ -234,16 +241,16 @@ func resolveRollbackProvider(
 		}
 
 		if token == "" {
-			authIn := opts.Input
+			authIn := in
 			if authIn == nil {
 				authIn = os.Stdin
 			}
-			if !opts.IsInteractive || opts.JSONMode {
+			if !isInteractive || jsonMode {
 				authIn = strings.NewReader("")
 			}
 			cfg, _ := config.Load(filepath.Join(wsRoot, ".atlas", "config.json"))
 			var runner deploy.CommandRunner = deploy.OSCommandRunner{}
-			if !opts.IsInteractive || opts.JSONMode {
+			if !isInteractive || jsonMode {
 				runner = nonInteractiveAuthRunner{CommandRunner: runner}
 			}
 			switch providerName {

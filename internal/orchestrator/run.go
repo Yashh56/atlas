@@ -1359,11 +1359,17 @@ func executeDeploy(
 	RecordDeployment(dep, deployRes.URL)
 	_ = SaveDeployment(sessDir, dep)
 
+	isProd := strings.EqualFold(dep.Environment, "production") || dep.Environment == ""
+	if !isProd {
+		if saveErr := SaveLastPreview(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to persist last preview deployment: %v\n", saveErr)
+		}
+	}
+
 	if !opts.JSONMode {
 		fmt.Printf("\n%s\n\n", cliutil.FormatBox(fmt.Sprintf("%s Deployed successfully to %s", cliutil.IconSuccess, cliutil.StyleHighlight.Render(deployRes.URL))))
 		fmt.Printf("%s Running post-deployment health check...\n", styleArrow)
 	}
-	isProd := strings.EqualFold(dep.Environment, "production") || dep.Environment == ""
 	if isProd && dep.LastHealthyDeployment == nil {
 		if prevHealthy, err := LoadLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName); err == nil && prevHealthy != nil {
 			usePrev := true

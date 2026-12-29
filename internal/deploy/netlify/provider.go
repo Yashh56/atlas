@@ -141,11 +141,7 @@ func (n *NetlifyProvider) HealthCheck(ctx context.Context, d *deploy.Deployment)
 	return deploy.HTTPHealthCheck(ctx, d.URL, 200)
 }
 
-func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, in deploy.DeployInput) error {
-	if to.ProviderRef == "" {
-		return fmt.Errorf("netlify rollback: no deploy_id (ProviderRef) found in previous deployment")
-	}
-
+func resolveSiteID(in deploy.DeployInput) (string, error) {
 	var proj struct {
 		NetlifySiteID *string `json:"netlify_site_id"`
 	}
@@ -164,7 +160,19 @@ func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 		}
 	}
 	if siteID == "" {
-		return fmt.Errorf("netlify rollback: no netlify_site_id found in project.json")
+		return "", fmt.Errorf("no netlify_site_id found in project.json")
+	}
+	return siteID, nil
+}
+
+func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, in deploy.DeployInput) error {
+	if to.ProviderRef == "" {
+		return fmt.Errorf("netlify rollback: no deploy_id (ProviderRef) found in previous deployment")
+	}
+
+	siteID, err := resolveSiteID(in)
+	if err != nil {
+		return fmt.Errorf("netlify rollback: %w", err)
 	}
 	if to.SiteID != "" && to.SiteID != siteID {
 		return fmt.Errorf("netlify rollback: deployment site %q does not match resolved site %q", to.SiteID, siteID)
@@ -197,6 +205,50 @@ func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("netlify rollback: api returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	return nil
+}
+
+func (n *NetlifyProvider) DeletePreview(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+	if d == nil || d.ProviderRef == "" {
+		return fmt.Errorf("netlify preview delete: no deploy_id (ProviderRef) found in preview deployment")
+	}
+
+	siteID, err := resolveSiteID(in)
+	if err != nil {
+		return fmt.Errorf("netlify preview delete: %w", err)
+	}
+	if d.SiteID != "" && d.SiteID != siteID {
+		return fmt.Errorf("netlify preview delete: deployment site %q does not match resolved site %q", d.SiteID, siteID)
+	}
+
+	if in.Token == "" {
+		payload := fmt.Sprintf(`{"site_id":%q,"deploy_id":%q}`, siteID, d.ProviderRef)
+		outStr, err := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", "api", "deleteSiteDeploy", "--data", payload)
+		if err != nil {
+			return fmt.Errorf("netlify preview delete: cli deleteSiteDeploy failed: %w (output: %s)", err, outStr)
+		}
+		return nil
+	}
+
+	url := fmt.Sprintf("https://api.netlify.com/api/v1/sites/%s/deploys/%s", siteID, d.ProviderRef)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		return fmt.Errorf("netlify preview delete: failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+in.Token)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("netlify preview delete: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("netlify preview delete: api returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	return nil

@@ -526,3 +526,66 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 		})
 	}
 }
+
+func TestRailwayProvider_DeletePreview(t *testing.T) {
+	t.Run("without RailwayServiceID", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+
+		var gotArgs []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if name != "railway" {
+					t.Fatalf("unexpected command %q", name)
+				}
+				gotArgs = append([]string(nil), args...)
+				return "done", nil
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{Provider: "railway"}, deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+		})
+		if err != nil {
+			t.Fatalf("DeletePreview failed: %v", err)
+		}
+		want := "down --environment preview --yes"
+		if got := strings.Join(gotArgs, " "); got != want {
+			t.Errorf("got args %q, want %q", got, want)
+		}
+	})
+
+	t.Run("with RailwayServiceID", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"railway_service_id": "svc-999",
+		})
+
+		var gotArgs []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if name != "railway" {
+					t.Fatalf("unexpected command %q", name)
+				}
+				gotArgs = append([]string(nil), args...)
+				return "done", nil
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{Provider: "railway"}, deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+		})
+		if err != nil {
+			t.Fatalf("DeletePreview failed: %v", err)
+		}
+		want := "down --environment preview --yes --service svc-999"
+		if got := strings.Join(gotArgs, " "); got != want {
+			t.Errorf("got args %q, want %q", got, want)
+		}
+	})
+}

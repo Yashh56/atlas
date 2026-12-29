@@ -95,6 +95,46 @@ func (v *VercelProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 	return nil
 }
 
+func buildDeletePreviewArgs(d *deploy.Deployment, in deploy.DeployInput) ([]string, error) {
+	var target string
+	if d != nil {
+		target = d.ProviderRef
+		if target == "" {
+			target = d.URL
+		}
+	}
+	if target == "" {
+		return nil, fmt.Errorf("vercel preview delete: missing deployment URL or ID")
+	}
+	args := []string{"remove", target, "--safe", "--yes"}
+	if in.Token != "" {
+		args = append(args, "--token", in.Token)
+	}
+	return args, nil
+}
+
+func (v *VercelProvider) DeletePreview(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+	args, err := buildDeletePreviewArgs(d, in)
+	if err != nil {
+		return err
+	}
+
+	cmdTool := tools.RunCommand{
+		Command: "vercel",
+		Args:    args,
+		Dir:     in.WorkspaceRoot,
+	}
+
+	res, err := cmdTool.Execute(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("vercel preview delete execution failed: %w", err)
+	}
+	if !res.Success {
+		return fmt.Errorf("vercel preview delete failed: %s\nOutput:\n%s", res.Error, res.Output)
+	}
+	return nil
+}
+
 // parseVercelURL extracts the deployment URL from the stdout of the vercel CLI.
 // It looks for a https://*.vercel.app URL on a line by itself or at the end of the output.
 func parseVercelURL(output string) (string, error) {

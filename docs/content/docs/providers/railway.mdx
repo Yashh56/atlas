@@ -68,6 +68,6 @@ Railway services do not expose public endpoints by default. During deployment, A
 | **Frontend & Full-Stack Apps** | Supported | Next.js, React, Vite, Astro, SvelteKit, Nuxt, Vue |
 | **Backend Services & Databases** | Supported | Node, Go, Python/Django + PostgreSQL (`railway add --database postgres`) |
 | **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Deploys via `railway up --detach`; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
-| **Preview Deployments** | Supported | Passes `--environment preview` to `railway up --detach`; does not overwrite production's `.atlas/last_healthy.json` |
+| **Preview Deployments** | Supported | Passes `--environment preview` to `railway up --detach`; `atlas preview delete` runs `railway down --environment preview --yes` |
 | **Synthetic Health Checks** | Supported | Auto-provisions `*.up.railway.app` domain and checks HTTP status |
 | **Automated Rollback** | Supported (Git-backed apps) | Runs `railway redeploy -y --commit <SHA>` targeting `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` |

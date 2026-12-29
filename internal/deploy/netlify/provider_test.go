@@ -3,6 +3,8 @@ package netlify
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,4 +240,128 @@ func TestNetlifyProvider_Deploy_PreviewVsProd(t *testing.T) {
 
 func ptr(s string) *string {
 	return &s
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestNetlifyProvider_DeletePreview(t *testing.T) {
+	t.Run("token DELETE sends HTTP DELETE with bearer auth", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-123",
+		})
+
+		var gotMethod, gotURL, gotAuth string
+		origTransport := http.DefaultClient.Transport
+		http.DefaultClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotMethod = req.Method
+			gotURL = req.URL.String()
+			gotAuth = req.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusNoContent,
+				Body:       io.NopCloser(strings.NewReader("")),
+				Header:     make(http.Header),
+			}, nil
+		})
+		defer func() { http.DefaultClient.Transport = origTransport }()
+
+		p := &NetlifyProvider{}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			URL:         "https://preview.netlify.app",
+			Provider:    "netlify",
+			ProviderRef: "dep-789",
+			SiteID:      "site-123",
+		}, deploy.DeployInput{
+			SessionDir: sessDir,
+			Token:      "tok-abc",
+		})
+		if err != nil {
+			t.Fatalf("DeletePreview failed: %v", err)
+		}
+		if gotMethod != http.MethodDelete {
+			t.Errorf("expected DELETE, got %q", gotMethod)
+		}
+		wantURL := "https://api.netlify.com/api/v1/sites/site-123/deploys/dep-789"
+		if gotURL != wantURL {
+			t.Errorf("expected URL %q, got %q", wantURL, gotURL)
+		}
+		if gotAuth != "Bearer tok-abc" {
+			t.Errorf("expected Authorization Bearer tok-abc, got %q", gotAuth)
+		}
+	})
+
+	t.Run("CLI session fallback calls deleteSiteDeploy", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-123",
+		})
+
+		var gotDir, gotName string
+		var gotArgs []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				gotDir = dir
+				gotName = name
+				gotArgs = append([]string(nil), args...)
+				return `{}`, nil
+			},
+		}
+
+		p := &NetlifyProvider{Runner: runner}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			URL:         "https://preview.netlify.app",
+			Provider:    "netlify",
+			ProviderRef: "dep-456",
+			SiteID:      "site-123",
+		}, deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+		})
+		if err != nil {
+			t.Fatalf("expected CLI fallback to succeed, got: %v", err)
+		}
+		if gotDir != wsDir || gotName != "netlify" {
+			t.Fatalf("unexpected runner call dir=%q name=%q", gotDir, gotName)
+		}
+		wantArgs := []string{"api", "deleteSiteDeploy", "--data", `{"site_id":"site-123","deploy_id":"dep-456"}`}
+		if strings.Join(gotArgs, "|") != strings.Join(wantArgs, "|") {
+			t.Errorf("unexpected args: got %v, want %v", gotArgs, wantArgs)
+		}
+	})
+
+	t.Run("rejects mismatched site ID", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-current",
+		})
+
+		p := &NetlifyProvider{}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			Provider:    "netlify",
+			ProviderRef: "dep-123",
+			SiteID:      "site-other",
+		}, deploy.DeployInput{
+			SessionDir: sessDir,
+			Token:      "tok",
+		})
+		if err == nil || !strings.Contains(err.Error(), "does not match resolved site") {
+			t.Fatalf("expected site mismatch error, got: %v", err)
+		}
+	})
+
+	t.Run("rejects missing ProviderRef", func(t *testing.T) {
+		p := &NetlifyProvider{}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			URL:      "https://preview.netlify.app",
+			Provider: "netlify",
+		}, deploy.DeployInput{})
+		if err == nil || !strings.Contains(err.Error(), "ProviderRef") {
+			t.Fatalf("expected missing ProviderRef error, got: %v", err)
+		}
+	})
 }

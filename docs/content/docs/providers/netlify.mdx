@@ -78,6 +78,6 @@ This is powered directly by the Netlify REST API `restore` endpoint. Atlas secur
 | **Static & Frontend Apps** | Supported | React, Vite, Astro, SvelteKit, Vue, Next.js static export (`out/`) |
 | **Backend Services / Go / Python** | Unsupported | Netlify serves static publish directories only |
 | **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Uploads local publish directory via Netlify CLI; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
-| **Preview Deployments** | Supported | Passes `--context deploy-preview` instead of `--prod` and reads `deploy_url` |
+| **Preview Deployments** | Supported | Passes `--context deploy-preview` and reads `deploy_url`; `atlas preview delete` removes via `deleteSiteDeploy` |
 | **Synthetic Health Checks** | Supported | HTTP status check after deploy |
 | **Automated Rollback** | Supported | Restores `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` via the Netlify REST API `restore` endpoint |

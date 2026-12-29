@@ -37,3 +37,8 @@ type Provider interface {
 type LogStreamer interface {
 	Logs(ctx context.Context, d *Deployment, w io.Writer, follow bool) error
 }
+
+// PreviewDeleter is implemented by providers that can delete a preview deployment.
+type PreviewDeleter interface {
+	DeletePreview(ctx context.Context, d *Deployment, in DeployInput) error
+}

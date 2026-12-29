@@ -324,6 +324,36 @@ func (p *RailwayProvider) HealthCheck(ctx context.Context, d *deploy.Deployment)
 	return deploy.HTTPHealthCheck(ctx, d.URL, 200)
 }
 
+func buildDeletePreviewArgs(serviceID string) []string {
+	args := []string{"down", "--environment", "preview", "--yes"}
+	if serviceID != "" {
+		args = append(args, "--service", serviceID)
+	}
+	return args
+}
+
+func (p *RailwayProvider) DeletePreview(ctx context.Context, _ *deploy.Deployment, in deploy.DeployInput) error {
+	var proj projectData
+	if err := state.LoadJSON(in.SessionDir, "project.json", &proj); err != nil {
+		_ = state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
+	}
+	serviceID := ""
+	if proj.RailwayServiceID != nil {
+		serviceID = *proj.RailwayServiceID
+	}
+
+	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" {
+		_ = os.Setenv("RAILWAY_TOKEN", in.Token)
+	}
+
+	args := buildDeletePreviewArgs(serviceID)
+	out, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", args...)
+	if err != nil {
+		return fmt.Errorf("railway preview delete failed: %w (output: %s)", err, out)
+	}
+	return nil
+}
+
 func (p *RailwayProvider) Rollback(ctx context.Context, to *deploy.Deployment, in deploy.DeployInput) error {
 	if to == nil || to.ProviderRef == "" || strings.HasPrefix(to.ProviderRef, "http") {
 		return fmt.Errorf("railway rollback requires a recorded commit SHA (--commit <SHA>)")
