@@ -37,7 +37,13 @@ To trigger a deployment to Netlify, you simply pass `netlify` as the deployment 
 
 ```bash
 atlas /path/to/project --action deploy --provider netlify
+
+# Explicit preview or production target
+atlas /path/to/project --action deploy --provider netlify --preview
+atlas /path/to/project --action deploy --provider netlify --prod
 ```
+
+When `preview` is selected, Atlas passes `--context deploy-preview` instead of `--prod`, prefers `deploy_url` from Netlify's JSON response, and skips updating production's `.atlas/last_healthy.json`.
 
 ### Manual Output Directory Override
 Atlas uses heuristics to determine your project's publish directory (e.g. `dist`, `build`, `out`). If your project uses a custom output directory, you can override the auto-detection by passing the `--output-dir` flag:
@@ -72,5 +78,6 @@ This is powered directly by the Netlify REST API `restore` endpoint. Atlas secur
 | **Static & Frontend Apps** | Supported | React, Vite, Astro, SvelteKit, Vue, Next.js static export (`out/`) |
 | **Backend Services / Go / Python** | Unsupported | Netlify serves static publish directories only |
 | **Clean Git / Remote Push Required** | No (remote push) / `--allow-dirty` for uncommitted changes | Uploads local publish directory via Netlify CLI; non-interactive runs still fail the default dirty-tree check unless `--allow-dirty` is set |
+| **Preview Deployments** | Supported | Passes `--context deploy-preview` instead of `--prod` and reads `deploy_url` |
 | **Synthetic Health Checks** | Supported | HTTP status check after deploy |
 | **Automated Rollback** | Supported | Restores `LastHealthyDeployment` persisted in `.atlas/last_healthy.json` via the Netlify REST API `restore` endpoint |

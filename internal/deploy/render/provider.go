@@ -30,6 +30,9 @@ type RenderProvider struct {
 func (r *RenderProvider) Name() string { return "render" }
 
 func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
+	if strings.EqualFold(in.Environment, "preview") {
+		return nil, fmt.Errorf("render does not support ad-hoc preview deployments via API; use --prod or Render PR previews")
+	}
 	var proj struct {
 		RenderServiceID  *string `json:"render_service_id,omitempty"`
 		RenderDatabaseID *string `json:"render_database_id,omitempty"`

@@ -308,3 +308,57 @@ func TestLoadProject_AgentValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadProject_EnvironmentValidation(t *testing.T) {
+	validEnvs := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "preview", want: "preview"},
+		{in: "production", want: "production"},
+		{in: "PRODUCTION", want: "production"},
+		{in: "  Preview  ", want: "preview"},
+	}
+
+	for _, tc := range validEnvs {
+		name := tc.in
+		if name == "" {
+			name = "empty"
+		}
+		t.Run("valid_"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			content := "provider: vercel\n"
+			if tc.in != "" {
+				content += "environment: \"" + tc.in + "\"\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := LoadProject(dir)
+			if err != nil {
+				t.Fatalf("expected valid environment %q to succeed, got error: %v", tc.in, err)
+			}
+			if cfg.Environment != tc.want {
+				t.Errorf("Environment = %q, want %q", cfg.Environment, tc.want)
+			}
+		})
+	}
+
+	t.Run("invalid_staging", func(t *testing.T) {
+		dir := t.TempDir()
+		content := "environment: staging\n"
+		if err := os.WriteFile(filepath.Join(dir, "atlas.yaml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := LoadProject(dir)
+		if err == nil {
+			t.Fatal("expected error for invalid environment \"staging\", got nil")
+		}
+		if !strings.Contains(err.Error(), "invalid environment") {
+			t.Errorf("expected error mentioning invalid environment, got: %v", err)
+		}
+	})
+}

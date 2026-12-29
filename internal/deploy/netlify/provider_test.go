@@ -152,6 +152,90 @@ func TestNetlifyProvider_Rollback_CLISessionFallback(t *testing.T) {
 	}
 }
 
+func TestNetlifyProvider_Deploy_PreviewVsProd(t *testing.T) {
+	t.Run("preview uses context deploy-preview and prefers deploy_url", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-123",
+			"framework":       "react",
+		})
+		_ = os.WriteFile(filepath.Join(wsDir, "vite.config.js"), []byte{}, 0o644)
+
+		var gotArgs []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if args[0] == "deploy" {
+					gotArgs = append([]string(nil), args...)
+					return `{"url": "https://prod.netlify.app", "deploy_url": "https://preview-abc.netlify.app", "deploy_id": "dep-1"}`, nil
+				}
+				return "", errors.New("unexpected args")
+			},
+		}
+
+		p := &NetlifyProvider{Runner: runner}
+		res, err := p.Deploy(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+			Environment:   "preview",
+		})
+		if err != nil {
+			t.Fatalf("Deploy failed: %v", err)
+		}
+		cmdLine := strings.Join(gotArgs, " ")
+		if strings.Contains(cmdLine, "--prod") {
+			t.Errorf("expected preview deploy to omit --prod, got %s", cmdLine)
+		}
+		if !strings.Contains(cmdLine, "--context deploy-preview") {
+			t.Errorf("expected preview deploy to include --context deploy-preview, got %s", cmdLine)
+		}
+		if res.URL != "https://preview-abc.netlify.app" {
+			t.Errorf("expected deploy_url %q, got %q", "https://preview-abc.netlify.app", res.URL)
+		}
+	})
+
+	t.Run("production uses --prod and prefers url", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-123",
+			"framework":       "react",
+		})
+		_ = os.WriteFile(filepath.Join(wsDir, "vite.config.js"), []byte{}, 0o644)
+
+		var gotArgs []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if args[0] == "deploy" {
+					gotArgs = append([]string(nil), args...)
+					return `{"url": "https://prod.netlify.app", "deploy_url": "https://preview-abc.netlify.app", "deploy_id": "dep-2"}`, nil
+				}
+				return "", errors.New("unexpected args")
+			},
+		}
+
+		p := &NetlifyProvider{Runner: runner}
+		res, err := p.Deploy(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+			Environment:   "production",
+		})
+		if err != nil {
+			t.Fatalf("Deploy failed: %v", err)
+		}
+		cmdLine := strings.Join(gotArgs, " ")
+		if !strings.Contains(cmdLine, "--prod") {
+			t.Errorf("expected production deploy to include --prod, got %s", cmdLine)
+		}
+		if strings.Contains(cmdLine, "--context") {
+			t.Errorf("expected production deploy to omit --context, got %s", cmdLine)
+		}
+		if res.URL != "https://prod.netlify.app" {
+			t.Errorf("expected url %q, got %q", "https://prod.netlify.app", res.URL)
+		}
+	})
+}
+
 func ptr(s string) *string {
 	return &s
 }

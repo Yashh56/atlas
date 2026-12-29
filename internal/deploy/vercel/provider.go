@@ -23,12 +23,21 @@ type VercelProvider struct{}
 
 func (v *VercelProvider) Name() string { return "vercel" }
 
-func (v *VercelProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
-	// If a token is provided in the input, we use it. Otherwise, we rely on the Vercel CLI's internal session.
-	args := []string{"deploy", "--prod", "--yes", "--cwd", in.WorkspaceRoot}
+func buildDeployArgs(in deploy.DeployInput) []string {
+	args := []string{"deploy"}
+	if !strings.EqualFold(in.Environment, "preview") {
+		args = append(args, "--prod")
+	}
+	args = append(args, "--yes", "--cwd", in.WorkspaceRoot)
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}
+	return args
+}
+
+func (v *VercelProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
+	// If a token is provided in the input, we use it. Otherwise, we rely on the Vercel CLI's internal session.
+	args := buildDeployArgs(in)
 
 	// We reuse tools.RunCommand to execute the CLI.
 	// We don't need a session here since we just want to run a simple command and get output.

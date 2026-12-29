@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Yashh56/atlas/internal/config"
 )
 
 func TestPathResolutionPriority(t *testing.T) {
@@ -367,6 +369,76 @@ func TestAgentAndModelConflict(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "cannot combine --agent and --model") {
 		t.Fatalf("expected error containing 'cannot combine --agent and --model', got: %v", err)
+	}
+}
+
+func TestPreviewAndProdConflict(t *testing.T) {
+	origPreview := previewFlag
+	origProd := prodFlag
+	origAction := deployAction
+	origPath := pathFlag
+	origNonInteractive := nonInteractiveFlag
+	defer func() {
+		previewFlag = origPreview
+		prodFlag = origProd
+		deployAction = origAction
+		pathFlag = origPath
+		nonInteractiveFlag = origNonInteractive
+	}()
+
+	tempDir := t.TempDir()
+	previewFlag = false
+	prodFlag = false
+	deployAction = ""
+	pathFlag = ""
+	nonInteractiveFlag = false
+
+	cmd := rootCmd
+	cmd.SetArgs([]string{"--path", tempDir, "--preview", "--prod", "--action", "deploy", "--provider", "vercel", "--yes"})
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error when combining --preview and --prod, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot combine --preview and --prod") {
+		t.Fatalf("expected error containing 'cannot combine --preview and --prod', got: %v", err)
+	}
+}
+
+func TestResolveEnvironmentOverride(t *testing.T) {
+	cases := []struct {
+		name    string
+		preview bool
+		prod    bool
+		cfg     *config.ProjectConfig
+		want    string
+		wantErr string
+	}{
+		{name: "both flags conflict", preview: true, prod: true, wantErr: "cannot combine --preview and --prod"},
+		{name: "preview overrides config", preview: true, cfg: &config.ProjectConfig{Environment: "production"}, want: "preview"},
+		{name: "prod overrides config", prod: true, cfg: &config.ProjectConfig{Environment: "preview"}, want: "production"},
+		{name: "config used when no flags", cfg: &config.ProjectConfig{Environment: "preview"}, want: "preview"},
+		{name: "empty when no flags or config", want: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveEnvironmentOverride(tc.preview, tc.prod, tc.cfg)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("resolveEnvironmentOverride() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

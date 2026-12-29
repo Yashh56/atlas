@@ -78,7 +78,14 @@ func (n *NetlifyProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		_ = state.SaveJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
 	}
 
-	args := []string{"deploy", "--prod", "--site", siteID, "--json"}
+	isPreview := strings.EqualFold(in.Environment, "preview")
+	args := []string{"deploy"}
+	if isPreview {
+		args = append(args, "--context", "deploy-preview")
+	} else {
+		args = append(args, "--prod")
+	}
+	args = append(args, "--site", siteID, "--json")
 	if in.Token != "" {
 		args = append(args, "--auth", in.Token)
 	}
@@ -100,8 +107,9 @@ func (n *NetlifyProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	}
 
 	var out struct {
-		URL      string `json:"url"`
-		DeployID string `json:"deploy_id"`
+		URL       string `json:"url"`
+		DeployURL string `json:"deploy_url"`
+		DeployID  string `json:"deploy_id"`
 	}
 
 	jsonStr, extractErr := extractJSONObject(outStr)
@@ -113,8 +121,15 @@ func (n *NetlifyProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		return nil, fmt.Errorf("failed to parse netlify deploy json: %w\nOutput was: %s", err, outStr)
 	}
 
+	deployURL := out.URL
+	if isPreview && out.DeployURL != "" {
+		deployURL = out.DeployURL
+	} else if deployURL == "" && out.DeployURL != "" {
+		deployURL = out.DeployURL
+	}
+
 	return &deploy.Deployment{
-		URL:         out.URL,
+		URL:         deployURL,
 		Provider:    "netlify",
 		ProviderRef: out.DeployID,
 		SiteID:      siteID,

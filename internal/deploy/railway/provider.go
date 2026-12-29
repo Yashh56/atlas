@@ -124,6 +124,9 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 
 	// 3. Deploy via railway up --detach
 	upArgs := []string{"up", "--detach"}
+	if strings.EqualFold(in.Environment, "preview") {
+		upArgs = append(upArgs, "--environment", "preview")
+	}
 	if proj.RailwayServiceID != nil && *proj.RailwayServiceID != "" {
 		upArgs = append(upArgs, "--service", *proj.RailwayServiceID)
 	}

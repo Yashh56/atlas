@@ -472,3 +472,57 @@ func TestRailwayProvider_WaitForDeploymentReady_Timeout(t *testing.T) {
 		t.Fatalf("expected nil error on timeout, got: %v", err)
 	}
 }
+
+func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
+	cases := []struct {
+		name    string
+		env     string
+		wantEnv bool
+	}{
+		{name: "preview passes --environment preview", env: "preview", wantEnv: true},
+		{name: "production omits --environment", env: "production", wantEnv: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sessDir := t.TempDir()
+			wsDir := t.TempDir()
+			_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+				"railway_project_id": "proj_123",
+			})
+
+			var upArgs []string
+			runner := &fakeRunnerDynamic{
+				lookPaths: map[string]bool{"railway": true},
+				runFn: func(dir string, name string, args ...string) (string, error) {
+					if args[0] == "status" {
+						return "Project: proj_123 SUCCESS", nil
+					}
+					if args[0] == "up" {
+						upArgs = append([]string(nil), args...)
+						return "Deployed", nil
+					}
+					if args[0] == "domain" {
+						return "https://my-service.up.railway.app", nil
+					}
+					return "", errors.New("unexpected args")
+				},
+			}
+
+			provider := &RailwayProvider{Runner: runner}
+			_, err := provider.Deploy(context.Background(), deploy.DeployInput{
+				WorkspaceRoot: wsDir,
+				SessionDir:    sessDir,
+				Environment:   tc.env,
+			})
+			if err != nil {
+				t.Fatalf("Deploy failed: %v", err)
+			}
+			cmdLine := strings.Join(upArgs, " ")
+			hasPreview := strings.Contains(cmdLine, "--environment preview")
+			if hasPreview != tc.wantEnv {
+				t.Errorf("up args = %q, want --environment preview = %v", cmdLine, tc.wantEnv)
+			}
+		})
+	}
+}

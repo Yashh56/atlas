@@ -1,7 +1,10 @@
 package vercel
 
 import (
+	"slices"
 	"testing"
+
+	"github.com/Yashh56/atlas/internal/deploy"
 )
 
 func TestParseVercelURL(t *testing.T) {
@@ -50,5 +53,23 @@ https://new.vercel.app
 				t.Errorf("parseVercelURL() = %v, want %v", got, tt.wantURL)
 			}
 		})
+	}
+}
+
+func TestBuildDeployArgs_PreviewVsProd(t *testing.T) {
+	previewArgs := buildDeployArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		Environment:   "preview",
+	})
+	if slices.Contains(previewArgs, "--prod") {
+		t.Errorf("expected preview args to omit --prod, got %v", previewArgs)
+	}
+
+	prodArgs := buildDeployArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		Environment:   "production",
+	})
+	if !slices.Contains(prodArgs, "--prod") {
+		t.Errorf("expected production args to include --prod, got %v", prodArgs)
 	}
 }

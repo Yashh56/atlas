@@ -363,3 +363,26 @@ func TestRenderProvider_Rollback_SuccessAndProgressWriter(t *testing.T) {
 		t.Errorf("expected nothing written to os.Stdout when ProgressWriter is io.Discard, got %q", stdoutBuf.String())
 	}
 }
+
+func TestRenderProvider_Deploy_RejectsPreviewWithoutHTTP(t *testing.T) {
+	hitServer := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitServer = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	p := &render.RenderProvider{BaseURL: srv.URL}
+	_, err := p.Deploy(context.Background(), deploy.DeployInput{
+		WorkspaceRoot: t.TempDir(),
+		SessionDir:    t.TempDir(),
+		Environment:   "preview",
+		Token:         "mock-token",
+	})
+	if err == nil || !strings.Contains(err.Error(), "render does not support ad-hoc preview deployments via API; use --prod or Render PR previews") {
+		t.Fatalf("expected render preview error, got: %v", err)
+	}
+	if hitServer {
+		t.Error("expected Render preview error to return before hitting HTTP server")
+	}
+}

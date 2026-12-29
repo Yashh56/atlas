@@ -35,6 +35,8 @@ var (
 	deployAction       string
 	deployProvider     string
 	deployAllowDirty   bool
+	previewFlag        bool
+	prodFlag           bool
 	outputDirFlag      string
 	autoRollbackFlag   bool
 	nonInteractiveFlag bool
@@ -116,6 +118,8 @@ func init() {
 	rootCmd.Flags().StringVar(&deployAction, "action", "", "action mode: build, test, deploy, test-and-deploy")
 	rootCmd.Flags().StringVar(&deployProvider, "provider", "", "deployment provider (vercel, render, netlify)")
 	rootCmd.Flags().BoolVar(&deployAllowDirty, "allow-dirty", false, "skip the dirty working-tree check and proceed even with uncommitted changes")
+	rootCmd.Flags().BoolVar(&previewFlag, "preview", false, "deploy as a preview environment (supported by vercel, netlify, railway)")
+	rootCmd.Flags().BoolVar(&prodFlag, "prod", false, "deploy to production (default on main/master/detached HEAD)")
 	rootCmd.Flags().StringVar(&outputDirFlag, "output-dir", "", "manual output directory override (e.g. build, dist, out)")
 	rootCmd.Flags().BoolVar(&autoRollbackFlag, "auto-rollback-on-unhealthy", false, "automatically rollback without prompting if post-deploy health check fails")
 	rootCmd.Flags().BoolVarP(&nonInteractiveFlag, "yes", "y", false, "auto-approve deployment and run non-interactively without prompting")
@@ -258,6 +262,11 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("cannot combine --agent and --model")
 	}
 
+	envOverride, err := resolveEnvironmentOverride(previewFlag, prodFlag, projectCfg)
+	if err != nil {
+		return err
+	}
+
 	needsWizard := isInteractive && ((deployModel == "" && agentFlag == "") || deployAction == "" || (actionNeedsProvider(orchestrator.Action(deployAction)) && deployProvider == ""))
 
 	if needsWizard {
@@ -317,10 +326,11 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 	}
 
 	opts := orchestrator.RunOptions{
-		AllowDirty:     deployAllowDirty,
-		ModelOverride:  deployModel,
-		AgentOverride:  agentFlag,
-		Action:         orchestrator.Action(deployAction),
+		AllowDirty:          deployAllowDirty,
+		ModelOverride:       deployModel,
+		AgentOverride:       agentFlag,
+		EnvironmentOverride: envOverride,
+		Action:              orchestrator.Action(deployAction),
 		IsInteractive:  isInteractive,
 		NonInteractive: nonInteractiveFlag || jsonFlag,
 		OutputDir:      outputDirFlag,
@@ -336,6 +346,22 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		},
 	}
 	return orchestrator.Run(cmd.Context(), path, strings.ToLower(deployProvider), opts)
+}
+
+func resolveEnvironmentOverride(preview, prod bool, projectCfg *config.ProjectConfig) (string, error) {
+	if preview && prod {
+		return "", fmt.Errorf("cannot combine --preview and --prod")
+	}
+	if preview {
+		return "preview", nil
+	}
+	if prod {
+		return "production", nil
+	}
+	if projectCfg != nil && projectCfg.Environment != "" {
+		return projectCfg.Environment, nil
+	}
+	return "", nil
 }
 
 func applyProjectConfig(cmd *cobra.Command, projectCfg *config.ProjectConfig) (buildCommand, testCommand string) {
