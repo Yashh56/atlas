@@ -143,7 +143,19 @@ func listDeploymentRecords(atlasDir, filename string) (map[string]*deploy.Deploy
 	return m, nil
 }
 
-func removeDeploymentRecord(atlasDir, filename, provider string) error {
+func deploymentsMatch(a, b *deploy.Deployment) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.ProviderRef == b.ProviderRef &&
+		a.URL == b.URL &&
+		a.ProjectID == b.ProjectID &&
+		a.ServiceID == b.ServiceID &&
+		a.Environment == b.Environment &&
+		a.DeployedAt.UTC().Equal(b.DeployedAt.UTC())
+}
+
+func removeDeploymentRecord(atlasDir, filename, provider string, target *deploy.Deployment) error {
 	return withDeploymentFileLock(atlasDir, filename, func() error {
 		m := make(map[string]*deploy.Deployment)
 		if err := state.LoadJSON(atlasDir, filename, &m); err != nil {
@@ -151,6 +163,12 @@ func removeDeploymentRecord(atlasDir, filename, provider string) error {
 				return nil
 			}
 			return err
+		}
+		if target != nil {
+			existing := m[provider]
+			if !deploymentsMatch(existing, target) {
+				return nil
+			}
 		}
 		delete(m, provider)
 		if len(m) == 0 {
@@ -198,7 +216,8 @@ func ListLastPreview(atlasDir string) (map[string]*deploy.Deployment, error) {
 }
 
 // RemoveLastPreview deletes the preview deployment record for provider from atlasDir/last_preview.json.
+// If target is non-nil, the record is only deleted if it matches target.
 // If no records remain, the file is removed.
-func RemoveLastPreview(atlasDir, provider string) error {
-	return removeDeploymentRecord(atlasDir, lastPreviewFile, provider)
+func RemoveLastPreview(atlasDir, provider string, target *deploy.Deployment) error {
+	return removeDeploymentRecord(atlasDir, lastPreviewFile, provider, target)
 }

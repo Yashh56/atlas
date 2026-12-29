@@ -229,8 +229,12 @@ func Run(ctx context.Context, workspacePath, providerName string, opts RunOption
 		if envErr != nil {
 			return envErr
 		}
-		if envWarn != "" && !opts.JSONMode {
-			fmt.Printf("%s %s\n", styleWarn, envWarn)
+		if envWarn != "" {
+			if opts.JSONMode {
+				fmt.Fprintf(os.Stderr, "warning: %s\n", envWarn)
+			} else {
+				fmt.Printf("%s %s\n", styleWarn, envWarn)
+			}
 		}
 		dep.Environment = env
 		_ = SaveDeployment(sessDir, dep)
@@ -1349,8 +1353,14 @@ func executeDeploy(
 		Token:         token,
 	}
 
+	isProd := strings.EqualFold(dep.Environment, "production") || dep.Environment == ""
 	deployRes, err := provider.Deploy(ctx, deployInput)
 	if err != nil {
+		if !isProd && deployRes != nil {
+			if saveErr := SaveLastPreview(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: failed to persist last preview deployment: %v\n", saveErr)
+			}
+		}
 		planner.Failed = append(planner.Failed, "deploy")
 		_ = SavePlanner(sessDir, planner)
 		return fmt.Errorf("deployment failed: %w", err)
@@ -1359,7 +1369,6 @@ func executeDeploy(
 	RecordDeployment(dep, deployRes.URL)
 	_ = SaveDeployment(sessDir, dep)
 
-	isProd := strings.EqualFold(dep.Environment, "production") || dep.Environment == ""
 	if !isProd {
 		if saveErr := SaveLastPreview(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to persist last preview deployment: %v\n", saveErr)

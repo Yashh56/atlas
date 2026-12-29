@@ -50,13 +50,14 @@ func (f *fakePreviewDeleteProvider) DeletePreview(_ context.Context, d *deploy.D
 type fakePreviewDeployProvider struct {
 	name      string
 	deployRes *deploy.Deployment
+	deployErr error
 	healthErr error
 }
 
 func (f *fakePreviewDeployProvider) Name() string { return f.name }
 
 func (f *fakePreviewDeployProvider) Deploy(_ context.Context, _ deploy.DeployInput) (*deploy.Deployment, error) {
-	return f.deployRes, nil
+	return f.deployRes, f.deployErr
 }
 
 func (f *fakePreviewDeployProvider) HealthCheck(_ context.Context, _ *deploy.Deployment) error {
@@ -108,7 +109,7 @@ func TestLastPreview_CRUDAndRemoveDeletesEmptyFile(t *testing.T) {
 		t.Fatalf("unexpected loaded netlify record: %+v", loaded)
 	}
 
-	if err := RemoveLastPreview(atlasDir, "vercel"); err != nil {
+	if err := RemoveLastPreview(atlasDir, "vercel", v); err != nil {
 		t.Fatalf("RemoveLastPreview vercel: %v", err)
 	}
 	all, err := ListLastPreview(atlasDir)
@@ -119,7 +120,7 @@ func TestLastPreview_CRUDAndRemoveDeletesEmptyFile(t *testing.T) {
 		t.Fatalf("expected only netlify record left, got %+v", all)
 	}
 
-	if err := RemoveLastPreview(atlasDir, "netlify"); err != nil {
+	if err := RemoveLastPreview(atlasDir, "netlify", n); err != nil {
 		t.Fatalf("RemoveLastPreview netlify: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(atlasDir, lastPreviewFile)); !os.IsNotExist(err) {
@@ -370,5 +371,99 @@ func TestExecuteDeploy_PreviewPersistsEvenWhenHealthCheckFails(t *testing.T) {
 	}
 	if len(healthy) != 0 {
 		t.Fatalf("expected last_healthy.json untouched, got %+v", healthy)
+	}
+}
+
+func TestRemoveLastPreview_DoesNotRemoveReplacedRecord(t *testing.T) {
+	atlasDir := filepath.Join(t.TempDir(), ".atlas")
+	t1 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+
+	previewA := &deploy.Deployment{
+		URL:         "https://prev-a.vercel.app",
+		Provider:    "vercel",
+		ProviderRef: "dpl_a",
+		Environment: "preview",
+		DeployedAt:  t1,
+	}
+	previewB := &deploy.Deployment{
+		URL:         "https://prev-b.vercel.app",
+		Provider:    "vercel",
+		ProviderRef: "dpl_b",
+		Environment: "preview",
+		DeployedAt:  t2,
+	}
+
+	if err := SaveLastPreview(atlasDir, "vercel", previewB); err != nil {
+		t.Fatalf("SaveLastPreview previewB: %v", err)
+	}
+	if err := RemoveLastPreview(atlasDir, "vercel", previewA); err != nil {
+		t.Fatalf("RemoveLastPreview previewA: %v", err)
+	}
+
+	loaded, err := LoadLastPreview(atlasDir, "vercel")
+	if err != nil {
+		t.Fatalf("LoadLastPreview: %v", err)
+	}
+	if loaded == nil || loaded.ProviderRef != "dpl_b" {
+		t.Fatalf("expected previewB to remain intact, got %+v", loaded)
+	}
+}
+
+func TestExecuteDeploy_PreviewPersistsPartialResultOnDeployError(t *testing.T) {
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+	sessDir := filepath.Join(atlasDir, "sessions", "sess_prev_partial")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatalf("mkdir sessDir: %v", err)
+	}
+
+	ws := &workspace.Workspace{
+		Root:   wsRoot,
+		Exists: true,
+	}
+	planner := NewPlanner("sess_prev_partial")
+	dep := NewDeployment("railway")
+	dep.Environment = "preview"
+
+	fp := &fakePreviewDeployProvider{
+		name: "railway",
+		deployRes: &deploy.Deployment{
+			URL:         "https://partial-prev.up.railway.app",
+			Provider:    "railway",
+			ProviderRef: "dep_partial_1",
+			ProjectID:   "proj_1",
+			ServiceID:   "svc_1",
+			Environment: "preview",
+			DeployedAt:  time.Now().UTC(),
+		},
+		deployErr: errors.New("readiness failed: CRASHED"),
+	}
+
+	err := executeDeploy(
+		context.Background(),
+		ws,
+		sessDir,
+		planner,
+		&config.Config{},
+		dep,
+		fp,
+		"railway",
+		RunOptions{
+			NonInteractive: true,
+			JSONMode:       true,
+			Action:         ActionDeploy,
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "deployment failed:") {
+		t.Fatalf("expected deployment failed error, got: %v", err)
+	}
+
+	prev, loadErr := LoadLastPreview(atlasDir, "railway")
+	if loadErr != nil {
+		t.Fatalf("LoadLastPreview: %v", loadErr)
+	}
+	if prev == nil || prev.ProviderRef != "dep_partial_1" || prev.ProjectID != "proj_1" || prev.Environment != "preview" {
+		t.Fatalf("expected partial preview deployment persisted, got %+v", prev)
 	}
 }

@@ -123,12 +123,22 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	}
 
 	// 3. Deploy via railway up --detach
+	isPreview := strings.EqualFold(in.Environment, "preview")
+	projectID := ""
+	if proj.RailwayProjectID != nil {
+		projectID = *proj.RailwayProjectID
+	}
+	serviceID := ""
+	if proj.RailwayServiceID != nil {
+		serviceID = *proj.RailwayServiceID
+	}
+
 	upArgs := []string{"up", "--detach"}
-	if strings.EqualFold(in.Environment, "preview") {
+	if isPreview {
 		upArgs = append(upArgs, "--environment", "preview")
 	}
-	if proj.RailwayServiceID != nil && *proj.RailwayServiceID != "" {
-		upArgs = append(upArgs, "--service", *proj.RailwayServiceID)
+	if serviceID != "" {
+		upArgs = append(upArgs, "--service", serviceID)
 	}
 
 	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" {
@@ -138,6 +148,24 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	upOut, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", upArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("railway deploy failed: %w (output: %s)", err, upOut)
+	}
+
+	var previewDep *deploy.Deployment
+	if isPreview {
+		previewDep = &deploy.Deployment{
+			Provider:      "railway",
+			ProjectID:     projectID,
+			ServiceID:     serviceID,
+			Environment:   "preview",
+			DeployedAt:    time.Now().UTC(),
+			WorkspaceRoot: in.WorkspaceRoot,
+		}
+		if depID, idErr := p.resolveLatestDeploymentID(ctx, in.WorkspaceRoot, projectID, serviceID, "preview"); idErr == nil {
+			previewDep.ProviderRef = depID
+		}
+		// Save state best-effort so project/service IDs persist even if subsequent steps fail.
+		_ = state.SaveJSON(in.SessionDir, "project.json", &proj)
+		_ = state.SaveJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
 	}
 
 	// 4. Ensure public domain
@@ -151,13 +179,27 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		if u, fallbackErr := parseRailwayDomain(upOut); fallbackErr == nil {
 			deployURL = u
 		} else {
+			if isPreview {
+				return previewDep, fmt.Errorf("failed to resolve railway public domain: %w (domain output: %s)", err, domainOut)
+			}
 			return nil, fmt.Errorf("failed to resolve railway public domain: %w (domain output: %s)", err, domainOut)
 		}
 	}
 
+	if isPreview {
+		previewDep.URL = deployURL
+	}
+
 	// 5. Wait for deployment readiness
 	if err := p.waitForDeploymentReady(ctx, in.WorkspaceRoot, deployURL); err != nil {
+		if isPreview {
+			return previewDep, err
+		}
 		return nil, err
+	}
+
+	if isPreview {
+		return previewDep, nil
 	}
 
 	providerRef := deployURL
@@ -181,6 +223,9 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		URL:           deployURL,
 		Provider:      "railway",
 		ProviderRef:   providerRef,
+		ProjectID:     projectID,
+		ServiceID:     serviceID,
+		Environment:   "production",
 		DeployedAt:    time.Now().UTC(),
 		WorkspaceRoot: in.WorkspaceRoot,
 	}, nil
@@ -324,29 +369,76 @@ func (p *RailwayProvider) HealthCheck(ctx context.Context, d *deploy.Deployment)
 	return deploy.HTTPHealthCheck(ctx, d.URL, 200)
 }
 
-func buildDeletePreviewArgs(serviceID string) []string {
-	args := []string{"down", "--environment", "preview", "--yes"}
+func (p *RailwayProvider) resolveLatestDeploymentID(ctx context.Context, wsRoot, projectID, serviceID, env string) (string, error) {
+	args := []string{"deployment", "list", "--limit", "1", "--json"}
+	if env != "" {
+		args = append(args, "--environment", env)
+	}
+	if projectID != "" {
+		args = append(args, "--project", projectID)
+	}
+	if serviceID != "" {
+		args = append(args, "--service", serviceID)
+	}
+
+	out, err := p.runner().Run(ctx, wsRoot, "railway", args...)
+	if err != nil {
+		return "", fmt.Errorf("railway deployment list failed: %w (output: %s)", err, out)
+	}
+
+	start := strings.Index(out, "[")
+	end := strings.LastIndex(out, "]")
+	if start == -1 || end == -1 || start >= end {
+		return "", fmt.Errorf("railway deployment list returned invalid JSON: %s", strings.TrimSpace(out))
+	}
+
+	var items []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(out[start:end+1]), &items); err != nil {
+		return "", fmt.Errorf("failed to parse railway deployment list JSON: %w", err)
+	}
+	if len(items) == 0 || items[0].ID == "" {
+		return "", fmt.Errorf("railway deployment list returned no deployment ID")
+	}
+	return items[0].ID, nil
+}
+
+func buildDeletePreviewArgs(projectID, serviceID, env string) []string {
+	args := []string{"down", "--environment", env, "--yes"}
+	if projectID != "" {
+		args = append(args, "--project", projectID)
+	}
 	if serviceID != "" {
 		args = append(args, "--service", serviceID)
 	}
 	return args
 }
 
-func (p *RailwayProvider) DeletePreview(ctx context.Context, _ *deploy.Deployment, in deploy.DeployInput) error {
-	var proj projectData
-	if err := state.LoadJSON(in.SessionDir, "project.json", &proj); err != nil {
-		_ = state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
+func (p *RailwayProvider) DeletePreview(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+	if d == nil {
+		return fmt.Errorf("railway preview delete: missing deployment record")
 	}
-	serviceID := ""
-	if proj.RailwayServiceID != nil {
-		serviceID = *proj.RailwayServiceID
+	if !strings.EqualFold(d.Environment, "preview") {
+		return fmt.Errorf("railway preview delete: refusing to delete deployment with environment %q (must be \"preview\")", d.Environment)
+	}
+	if d.ProviderRef == "" || strings.HasPrefix(d.ProviderRef, "http") {
+		return fmt.Errorf("railway preview delete: missing recorded deployment ID")
 	}
 
 	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" {
 		_ = os.Setenv("RAILWAY_TOKEN", in.Token)
 	}
 
-	args := buildDeletePreviewArgs(serviceID)
+	latestID, err := p.resolveLatestDeploymentID(ctx, in.WorkspaceRoot, d.ProjectID, d.ServiceID, d.Environment)
+	if err != nil {
+		return fmt.Errorf("railway preview delete: unable to verify latest deployment: %w", err)
+	}
+	if latestID != d.ProviderRef {
+		return fmt.Errorf("railway preview delete: latest deployment %q does not match recorded preview %q; refusing to run railway down", latestID, d.ProviderRef)
+	}
+
+	args := buildDeletePreviewArgs(d.ProjectID, d.ServiceID, d.Environment)
 	out, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", args...)
 	if err != nil {
 		return fmt.Errorf("railway preview delete failed: %w (output: %s)", err, out)

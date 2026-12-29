@@ -473,6 +473,12 @@ func TestRailwayProvider_WaitForDeploymentReady_Timeout(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -502,6 +508,9 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 						upArgs = append([]string(nil), args...)
 						return "Deployed", nil
 					}
+					if args[0] == "deployment" {
+						return `[{"id":"dep_prev_1"}]`, nil
+					}
 					if args[0] == "domain" {
 						return "https://my-service.up.railway.app", nil
 					}
@@ -509,8 +518,19 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 				},
 			}
 
-			provider := &RailwayProvider{Runner: runner}
-			_, err := provider.Deploy(context.Background(), deploy.DeployInput{
+			fakeHTTP := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       http.NoBody,
+						Header:     make(http.Header),
+						Request:    req,
+					}, nil
+				}),
+			}
+
+			provider := &RailwayProvider{Runner: runner, HTTPClient: fakeHTTP}
+			dep, err := provider.Deploy(context.Background(), deploy.DeployInput{
 				WorkspaceRoot: wsDir,
 				SessionDir:    sessDir,
 				Environment:   tc.env,
@@ -523,69 +543,203 @@ func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
 			if hasPreview != tc.wantEnv {
 				t.Errorf("up args = %q, want --environment preview = %v", cmdLine, tc.wantEnv)
 			}
+			if tc.env == "preview" {
+				if dep.ProviderRef != "dep_prev_1" {
+					t.Errorf("expected ProviderRef dep_prev_1, got %q", dep.ProviderRef)
+				}
+				if dep.ProjectID != "proj_123" {
+					t.Errorf("expected ProjectID proj_123, got %q", dep.ProjectID)
+				}
+				if dep.Environment != "preview" {
+					t.Errorf("expected Environment preview, got %q", dep.Environment)
+				}
+			}
 		})
 	}
+
+	t.Run("partial preview returned when readiness fails", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"railway_project_id": "proj_123",
+			"railway_service_id": "svc_456",
+		})
+
+		runner := &fakeRunnerDynamic{
+			lookPaths: map[string]bool{"railway": true},
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if args[0] == "status" {
+					return "Project: proj_123\nDeployment Status: CRASHED", nil
+				}
+				if args[0] == "up" {
+					return "Deployed", nil
+				}
+				if args[0] == "deployment" {
+					return `[{"id":"dep_prev_crash"}]`, nil
+				}
+				if args[0] == "domain" {
+					return "https://my-service.up.railway.app", nil
+				}
+				return "", errors.New("unexpected args")
+			},
+		}
+
+		fakeHTTP := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       http.NoBody,
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}),
+		}
+
+		provider := &RailwayProvider{Runner: runner, HTTPClient: fakeHTTP}
+		dep, err := provider.Deploy(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+			Environment:   "preview",
+		})
+		if err == nil || !strings.Contains(err.Error(), "railway deployment failed in cloud") {
+			t.Fatalf("expected cloud failure error, got: %v", err)
+		}
+		if dep == nil {
+			t.Fatal("expected partial preview deployment to be returned on readiness failure")
+		}
+		if dep.ProviderRef != "dep_prev_crash" || dep.ProjectID != "proj_123" || dep.ServiceID != "svc_456" || dep.Environment != "preview" {
+			t.Errorf("unexpected partial deployment: %+v", dep)
+		}
+		if dep.URL != "https://my-service.up.railway.app" {
+			t.Errorf("expected URL on partial deployment, got %q", dep.URL)
+		}
+	})
 }
 
 func TestRailwayProvider_DeletePreview(t *testing.T) {
-	t.Run("without RailwayServiceID", func(t *testing.T) {
+	t.Run("without ServiceID", func(t *testing.T) {
 		sessDir := t.TempDir()
 		wsDir := t.TempDir()
 
-		var gotArgs []string
+		var downArgs []string
 		runner := &fakeRunnerDynamic{
 			runFn: func(dir string, name string, args ...string) (string, error) {
 				if name != "railway" {
 					t.Fatalf("unexpected command %q", name)
 				}
-				gotArgs = append([]string(nil), args...)
+				if args[0] == "deployment" {
+					return `[{"id":"dep_prev_1"}]`, nil
+				}
+				downArgs = append([]string(nil), args...)
 				return "done", nil
 			},
 		}
 
 		p := &RailwayProvider{Runner: runner}
-		err := p.DeletePreview(context.Background(), &deploy.Deployment{Provider: "railway"}, deploy.DeployInput{
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			Provider:    "railway",
+			ProjectID:   "proj_123",
+			Environment: "preview",
+			ProviderRef: "dep_prev_1",
+		}, deploy.DeployInput{
 			WorkspaceRoot: wsDir,
 			SessionDir:    sessDir,
 		})
 		if err != nil {
 			t.Fatalf("DeletePreview failed: %v", err)
 		}
-		want := "down --environment preview --yes"
-		if got := strings.Join(gotArgs, " "); got != want {
+		want := "down --environment preview --yes --project proj_123"
+		if got := strings.Join(downArgs, " "); got != want {
 			t.Errorf("got args %q, want %q", got, want)
 		}
 	})
 
-	t.Run("with RailwayServiceID", func(t *testing.T) {
+	t.Run("with ServiceID", func(t *testing.T) {
 		sessDir := t.TempDir()
 		wsDir := t.TempDir()
-		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
-			"railway_service_id": "svc-999",
-		})
 
-		var gotArgs []string
+		var downArgs []string
 		runner := &fakeRunnerDynamic{
 			runFn: func(dir string, name string, args ...string) (string, error) {
 				if name != "railway" {
 					t.Fatalf("unexpected command %q", name)
 				}
-				gotArgs = append([]string(nil), args...)
+				if args[0] == "deployment" {
+					return `[{"id":"dep_prev_1"}]`, nil
+				}
+				downArgs = append([]string(nil), args...)
 				return "done", nil
 			},
 		}
 
 		p := &RailwayProvider{Runner: runner}
-		err := p.DeletePreview(context.Background(), &deploy.Deployment{Provider: "railway"}, deploy.DeployInput{
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			Provider:    "railway",
+			ProjectID:   "proj_123",
+			ServiceID:   "svc-999",
+			Environment: "preview",
+			ProviderRef: "dep_prev_1",
+		}, deploy.DeployInput{
 			WorkspaceRoot: wsDir,
 			SessionDir:    sessDir,
 		})
 		if err != nil {
 			t.Fatalf("DeletePreview failed: %v", err)
 		}
-		want := "down --environment preview --yes --service svc-999"
-		if got := strings.Join(gotArgs, " "); got != want {
+		want := "down --environment preview --yes --project proj_123 --service svc-999"
+		if got := strings.Join(downArgs, " "); got != want {
 			t.Errorf("got args %q, want %q", got, want)
+		}
+	})
+
+	t.Run("mismatched latest deployment ID refuses down", func(t *testing.T) {
+		downCalled := false
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if args[0] == "deployment" {
+					return `[{"id":"dep_other_2"}]`, nil
+				}
+				if args[0] == "down" {
+					downCalled = true
+				}
+				return "", nil
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		err := p.DeletePreview(context.Background(), &deploy.Deployment{
+			Provider:    "railway",
+			ProjectID:   "proj_123",
+			ServiceID:   "svc-999",
+			Environment: "preview",
+			ProviderRef: "dep_prev_1",
+		}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "does not match recorded preview") {
+			t.Fatalf("expected mismatch error, got: %v", err)
+		}
+		if downCalled {
+			t.Fatal("railway down must not be called when latest deployment ID does not match")
+		}
+	})
+
+	t.Run("missing or non-preview environment refuses down", func(t *testing.T) {
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				t.Fatalf("runner must not be called for invalid environment, got %v", args)
+				return "", nil
+			},
+		}
+		p := &RailwayProvider{Runner: runner}
+		for _, env := range []string{"", "production", "staging"} {
+			err := p.DeletePreview(context.Background(), &deploy.Deployment{
+				Provider:    "railway",
+				ProjectID:   "proj_123",
+				Environment: env,
+				ProviderRef: "dep_prev_1",
+			}, deploy.DeployInput{WorkspaceRoot: t.TempDir()})
+			if err == nil || !strings.Contains(err.Error(), "refusing to delete deployment with environment") {
+				t.Errorf("env=%q: expected refusal error, got %v", env, err)
+			}
 		}
 	})
 }

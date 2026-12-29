@@ -203,7 +203,7 @@ func DeletePreview(ctx context.Context, workspacePath string, opts PreviewDelete
 		return summary, fmt.Errorf("preview delete failed: %w", err)
 	}
 
-	if err := RemoveLastPreview(atlasDir, providerName); err != nil {
+	if err := RemoveLastPreview(atlasDir, providerName, target); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to remove preview deployment record: %v\n", err)
 	}
 
