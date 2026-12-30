@@ -678,6 +678,39 @@ func NormalizeErrorSignature(raw string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// buildCreatedFilesDiff renders unified new-file diffs for AI-created files
+// without modifying the git index.
+func buildCreatedFilesDiff(wsRoot string, created []string) string {
+	var b strings.Builder
+	for _, rel := range created {
+		absPath, cleanRel, err := tools.ResolveWorkspacePath(wsRoot, rel)
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(absPath)
+		if err != nil {
+			continue
+		}
+		slashRel := filepath.ToSlash(cleanRel)
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n", slashRel, slashRel, slashRel)
+		content := string(data)
+		if content == "" {
+			continue
+		}
+		lines := strings.Split(content, "\n")
+		if lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
+		for _, line := range lines {
+			b.WriteByte('+')
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
 // revertBackups restores any files snapshotted in the session backups directory
 // and removes any newly created files recorded during the session.
 func revertBackups(wsRoot, sessDir string) error {
@@ -924,20 +957,39 @@ func executeBuildLoop(
 				}
 				diffRes, diffErr := diffCmd.Execute(ctx, sess)
 
-				if !opts.JSONMode {
-					fmt.Printf("%s Build succeeded after %d fix attempt(s) (%.1fs)\n\n", cliutil.IconSuccess, retry.Count, durationSec)
-
-					// Show colorized diff of what was fixed
-					if diffErr == nil && diffRes.Output != "" {
-						fmt.Println(diffRes.Output)
+				diffOutput := ""
+				if diffErr == nil {
+					diffOutput = diffRes.Output
+				}
+				if createdFiles, cfErr := tools.LoadCreatedFiles(sessDir); cfErr == nil && len(createdFiles) > 0 {
+					if createdDiff := buildCreatedFilesDiff(ws.Root, createdFiles); createdDiff != "" {
+						if diffOutput != "" && !strings.HasSuffix(diffOutput, "\n") {
+							diffOutput += "\n"
+						}
+						diffOutput += createdDiff
 					}
 				}
 
-				if (opts.NonInteractive || opts.JSONMode) && !opts.DeployPatched && opts.Action.IsDeploy() {
-					if opts.JSONMode && diffErr == nil && diffRes.Output != "" {
-						fmt.Fprintln(os.Stderr, diffRes.Output)
+				if !opts.JSONMode {
+					fmt.Printf("%s Build succeeded after %d fix attempt(s) (%.1fs)\n\n", cliutil.IconSuccess, retry.Count, durationSec)
+
+					// Show colorized diff of what was fixed (including AI-created files)
+					if diffOutput != "" {
+						fmt.Println(diffOutput)
 					}
-					return fmt.Errorf("build succeeded with uncommitted AI fixes; commit them or pass --deploy-patched to deploy")
+				}
+
+				if (opts.NonInteractive || opts.JSONMode) && opts.Action.IsDeploy() {
+					isRender := strings.EqualFold(providerName, "render")
+					if !opts.DeployPatched || isRender {
+						if opts.JSONMode && diffOutput != "" {
+							fmt.Fprintln(os.Stderr, diffOutput)
+						}
+						if isRender {
+							return fmt.Errorf("build succeeded with uncommitted AI fixes; render builds the pushed remote commit, so commit and push them before deploying")
+						}
+						return fmt.Errorf("build succeeded with uncommitted AI fixes; commit them or pass --deploy-patched to deploy")
+					}
 				}
 
 				if opts.IsInteractive && !opts.JSONMode {

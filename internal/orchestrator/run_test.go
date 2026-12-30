@@ -649,6 +649,49 @@ func main() {
 			t.Fatalf("expected headless deploy with DeployPatched=true to succeed, got: %v", err)
 		}
 	})
+
+	t.Run("rejects DeployPatched on render", func(t *testing.T) {
+		tempDir, sessDir, llm, sha := setup(t)
+		ws := &workspace.Workspace{Root: tempDir, Exists: true}
+		sess := session.New(tempDir)
+		planner := NewPlanner("deploy")
+
+		err := executeBuildLoop(context.Background(), ws, sess, sessDir, planner, llm, &sha, "react", "npm", "render", RunOptions{
+			Action:         ActionDeploy,
+			NonInteractive: true,
+			JSONMode:       true,
+			DeployPatched:  true,
+			BuildCommand:   "go run check.go",
+		})
+		if err == nil {
+			t.Fatal("expected error rejecting --deploy-patched on render, got nil")
+		}
+		if !strings.Contains(err.Error(), "render") || !strings.Contains(err.Error(), "commit and push") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestBuildCreatedFilesDiff(t *testing.T) {
+	wsRoot := t.TempDir()
+	createdPath := filepath.Join(wsRoot, "src", "missing.ts")
+	if err := os.MkdirAll(filepath.Dir(createdPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(createdPath, []byte("export const x = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := buildCreatedFilesDiff(wsRoot, []string{"src/missing.ts", "../outside.txt", "src/absent.ts"})
+	if !strings.Contains(got, "diff --git a/src/missing.ts b/src/missing.ts") {
+		t.Errorf("expected diff header for created file, got:\n%s", got)
+	}
+	if !strings.Contains(got, "+export const x = 1;") {
+		t.Errorf("expected added line content, got:\n%s", got)
+	}
+	if strings.Contains(got, "outside.txt") || strings.Contains(got, "absent.ts") {
+		t.Errorf("unexpected path in diff output:\n%s", got)
+	}
 }
 
 type fakeDeployProvider struct {
