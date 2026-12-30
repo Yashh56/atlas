@@ -30,6 +30,10 @@ type RenderProvider struct {
 func (r *RenderProvider) Name() string { return "render" }
 
 func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
+	progressOut := in.ProgressWriter
+	if progressOut == nil {
+		progressOut = os.Stdout
+	}
 	if strings.EqualFold(in.Environment, "preview") {
 		return nil, fmt.Errorf("render does not support ad-hoc preview deployments via API; use --prod or Render PR previews")
 	}
@@ -87,7 +91,7 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 	} else {
 		err := r.checkServiceExists(ctx, token, *proj.RenderServiceID)
 		if err != nil && strings.Contains(err.Error(), "status 404") {
-			fmt.Printf("  %s Previous Render service not found, reprovisioning...\n", cliutil.IconWarning)
+			fmt.Fprintf(progressOut, "  %s Previous Render service not found, reprovisioning...\n", cliutil.IconWarning)
 			provisionNewService = true
 		} else {
 			serviceID = *proj.RenderServiceID
@@ -111,7 +115,7 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 				connStr, err := r.getDatabaseConnectionInfo(ctx, token, *proj.RenderDatabaseID)
 				if err != nil {
 					if strings.Contains(err.Error(), "status 404") {
-						fmt.Printf("  %s Previous Render database not found, reprovisioning...\n", cliutil.IconWarning)
+						fmt.Fprintf(progressOut, "  %s Previous Render database not found, reprovisioning...\n", cliutil.IconWarning)
 						provisionNewDB = true
 					} else {
 						return nil, fmt.Errorf("render deploy: failed to get database connection info: %w", err)
@@ -125,14 +129,14 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 				if !provisionNewService {
 					return nil, fmt.Errorf("render deploy: existing service %s is missing its database connection. Please clear the service ID from project.json to reprovision, or add the database ID", serviceID)
 				}
-				fmt.Printf("  %s Provisioning Postgres database on Render...\n", cliutil.IconArrow)
+				fmt.Fprintf(progressOut, "  %s Provisioning Postgres database on Render...\n", cliutil.IconArrow)
 				dbID, err := r.createDatabase(ctx, token, ownerID, in.WorkspaceRoot)
 				if err != nil {
 					return nil, fmt.Errorf("render deploy: failed to provision database: %w", err)
 				}
 				proj.RenderDatabaseID = &dbID
 				if saveErr := state.SaveJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj); saveErr != nil {
-					fmt.Printf("Warning: failed to save Render Database ID to project.json: %v\n", saveErr)
+					fmt.Fprintf(progressOut, "Warning: failed to save Render Database ID to project.json: %v\n", saveErr)
 				}
 
 				connStr, err := r.getDatabaseConnectionInfo(ctx, token, *proj.RenderDatabaseID)
@@ -155,7 +159,7 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 		// Save it back to project.json
 		proj.RenderServiceID = &serviceID
 		if saveErr := state.SaveJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj); saveErr != nil {
-			fmt.Printf("Warning: failed to save newly created Render Service ID to project.json: %v\n", saveErr)
+			fmt.Fprintf(progressOut, "Warning: failed to save newly created Render Service ID to project.json: %v\n", saveErr)
 		}
 	}
 
@@ -203,11 +207,6 @@ func (r *RenderProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 	deployID := triggerResult.ID
 	if deployID == "" {
 		return nil, fmt.Errorf("render deploy: no deploy ID returned")
-	}
-
-	progressOut := in.ProgressWriter
-	if progressOut == nil {
-		progressOut = os.Stdout
 	}
 
 	// 2. Poll for status

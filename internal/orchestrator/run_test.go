@@ -528,32 +528,38 @@ func TestRevertBackups_CleanCreatedFiles(t *testing.T) {
 
 func TestResolveDeployEnvironment(t *testing.T) {
 	cases := []struct {
-		name     string
-		override string
-		branch   string
-		provider string
-		wantEnv  string
-		wantWarn bool
-		wantErr  string
+		name       string
+		override   string
+		branch     string
+		provider   string
+		isHeadless bool
+		isPR       bool
+		wantEnv    string
+		wantWarn   bool
+		wantErr    string
 	}{
 		{name: "explicit preview on vercel", override: "preview", branch: "main", provider: "vercel", wantEnv: "preview"},
 		{name: "explicit production on feature branch", override: "production", branch: "feat/foo", provider: "netlify", wantEnv: "production"},
 		{name: "explicit uppercase normalized", override: "PREVIEW", branch: "main", provider: "railway", wantEnv: "preview"},
 		{name: "invalid override", override: "staging", branch: "main", provider: "vercel", wantErr: "invalid environment"},
 		{name: "explicit preview on render errors", override: "preview", branch: "feat/foo", provider: "render", wantErr: "render does not support ad-hoc preview deployments"},
+		{name: "PR event on vercel auto preview", branch: "main", provider: "vercel", isPR: true, wantEnv: "preview"},
+		{name: "PR event on render errors", branch: "feat/foo", provider: "render", isPR: true, wantErr: "render does not support ad-hoc preview deployments via API"},
 		{name: "main branch auto prod", branch: "main", provider: "vercel", wantEnv: "production"},
 		{name: "master branch auto prod", branch: "master", provider: "netlify", wantEnv: "production"},
-		{name: "detached HEAD auto prod", branch: "HEAD", provider: "railway", wantEnv: "production"},
-		{name: "empty branch auto prod", branch: "", provider: "vercel", wantEnv: "production"},
+		{name: "detached HEAD interactive defaults to prod with warning", branch: "HEAD", provider: "railway", wantEnv: "production", wantWarn: true},
+		{name: "detached HEAD headless errors", branch: "HEAD", provider: "railway", isHeadless: true, wantErr: "cannot infer deployment environment for detached HEAD"},
+		{name: "empty branch interactive defaults to prod with warning", branch: "", provider: "vercel", wantEnv: "production", wantWarn: true},
+		{name: "empty branch headless errors", branch: "", provider: "vercel", isHeadless: true, wantErr: "cannot infer deployment environment for detached HEAD"},
 		{name: "feature branch on vercel auto preview", branch: "feat/login", provider: "vercel", wantEnv: "preview"},
 		{name: "feature branch on netlify auto preview", branch: "feat/login", provider: "netlify", wantEnv: "preview"},
 		{name: "feature branch on railway auto preview", branch: "feat/login", provider: "railway", wantEnv: "preview"},
-		{name: "feature branch on render falls back to prod with warning", branch: "feat/login", provider: "render", wantEnv: "production", wantWarn: true},
+		{name: "feature branch on render errors without prod", branch: "feat/login", provider: "render", wantErr: "render does not support ad-hoc preview deployments"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			env, warn, err := resolveDeployEnvironment(tc.override, tc.branch, tc.provider)
+			env, warn, err := resolveDeployEnvironment(tc.override, tc.branch, tc.provider, tc.isHeadless, tc.isPR)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
@@ -573,6 +579,118 @@ func TestResolveDeployEnvironment(t *testing.T) {
 				t.Errorf("expected empty warning, got %q", warn)
 			}
 		})
+	}
+}
+
+func TestExecuteBuildLoop_HeadlessDeployPatchedGuard(t *testing.T) {
+	setup := func(t *testing.T) (string, string, *mockLLMModel, string) {
+		t.Helper()
+		tempDir := t.TempDir()
+		sessDir := t.TempDir()
+
+		_ = os.WriteFile(filepath.Join(tempDir, "app.txt"), []byte("broken\n"), 0644)
+		_ = os.WriteFile(filepath.Join(tempDir, "check.go"), []byte(`package main
+import ("os"; "strings")
+func main() {
+	b, _ := os.ReadFile("app.txt")
+	if !strings.Contains(string(b), "fixed") {
+		os.Exit(1)
+	}
+}
+`), 0644)
+		_ = state.SaveJSON(sessDir, "project.json", map[string]interface{}{"framework": "go"})
+
+		llm := &mockLLMModel{
+			fn: func(params provider.GenerateParams) (*provider.GenerateResult, error) {
+				return &provider.GenerateResult{
+					Text:         `{"file": "app.txt", "old_str": "broken", "new_str": "fixed", "reasoning": "fix build"}`,
+					FinishReason: provider.FinishStop,
+				}, nil
+			},
+		}
+		return tempDir, sessDir, llm, "abc1234"
+	}
+
+	t.Run("blocks headless deploy when AI patch applied without flag", func(t *testing.T) {
+		tempDir, sessDir, llm, sha := setup(t)
+		ws := &workspace.Workspace{Root: tempDir, Exists: true}
+		sess := session.New(tempDir)
+		planner := NewPlanner("deploy")
+
+		err := executeBuildLoop(context.Background(), ws, sess, sessDir, planner, llm, &sha, "react", "npm", "vercel", RunOptions{
+			Action:         ActionDeploy,
+			NonInteractive: true,
+			JSONMode:       true,
+			DeployPatched:  false,
+			BuildCommand:   "go run check.go",
+		})
+		if err == nil {
+			t.Fatal("expected error blocking headless deploy of uncommitted AI patch, got nil")
+		}
+		if !strings.Contains(err.Error(), "uncommitted AI fixes") || !strings.Contains(err.Error(), "--deploy-patched") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("allows headless deploy when DeployPatched is true", func(t *testing.T) {
+		tempDir, sessDir, llm, sha := setup(t)
+		ws := &workspace.Workspace{Root: tempDir, Exists: true}
+		sess := session.New(tempDir)
+		planner := NewPlanner("deploy")
+
+		err := executeBuildLoop(context.Background(), ws, sess, sessDir, planner, llm, &sha, "react", "npm", "vercel", RunOptions{
+			Action:         ActionDeploy,
+			NonInteractive: true,
+			JSONMode:       true,
+			DeployPatched:  true,
+			BuildCommand:   "go run check.go",
+		})
+		if err != nil {
+			t.Fatalf("expected headless deploy with DeployPatched=true to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("rejects DeployPatched on render", func(t *testing.T) {
+		tempDir, sessDir, llm, sha := setup(t)
+		ws := &workspace.Workspace{Root: tempDir, Exists: true}
+		sess := session.New(tempDir)
+		planner := NewPlanner("deploy")
+
+		err := executeBuildLoop(context.Background(), ws, sess, sessDir, planner, llm, &sha, "react", "npm", "render", RunOptions{
+			Action:         ActionDeploy,
+			NonInteractive: true,
+			JSONMode:       true,
+			DeployPatched:  true,
+			BuildCommand:   "go run check.go",
+		})
+		if err == nil {
+			t.Fatal("expected error rejecting --deploy-patched on render, got nil")
+		}
+		if !strings.Contains(err.Error(), "render") || !strings.Contains(err.Error(), "commit and push") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestBuildCreatedFilesDiff(t *testing.T) {
+	wsRoot := t.TempDir()
+	createdPath := filepath.Join(wsRoot, "src", "missing.ts")
+	if err := os.MkdirAll(filepath.Dir(createdPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(createdPath, []byte("export const x = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := buildCreatedFilesDiff(wsRoot, []string{"src/missing.ts", "../outside.txt", "src/absent.ts"})
+	if !strings.Contains(got, "diff --git a/src/missing.ts b/src/missing.ts") {
+		t.Errorf("expected diff header for created file, got:\n%s", got)
+	}
+	if !strings.Contains(got, "+export const x = 1;") {
+		t.Errorf("expected added line content, got:\n%s", got)
+	}
+	if strings.Contains(got, "outside.txt") || strings.Contains(got, "absent.ts") {
+		t.Errorf("unexpected path in diff output:\n%s", got)
 	}
 }
 

@@ -386,3 +386,82 @@ func TestRenderProvider_Deploy_RejectsPreviewWithoutHTTP(t *testing.T) {
 		t.Error("expected Render preview error to return before hitting HTTP server")
 	}
 }
+
+func TestRenderProvider_Deploy_ReprovisionWritesToProgressWriter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/owners":
+			_, _ = w.Write([]byte(`[{"owner": {"id": "usr-123"}}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-stale":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/services":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"service": {"id": "srv-new"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/services/srv-new/deploys":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id": "dep-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-new/deploys/dep-1":
+			_, _ = w.Write([]byte(`{"status": "live"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services/srv-new":
+			_, _ = w.Write([]byte(`{"serviceDetails": {"url": "https://new.onrender.com"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+	_ = os.MkdirAll(atlasDir, 0o755)
+	_ = state.SaveJSON(atlasDir, "project.json", map[string]any{
+		"render_service_id": "srv-stale",
+		"framework":         "react",
+		"package_manager":   "npm",
+		"git": map[string]any{
+			"commit_sha": "abc123",
+			"branch":     "main",
+			"remote":     "https://github.com/example/app.git",
+		},
+	})
+
+	p := &render.RenderProvider{
+		BaseURL:      srv.URL,
+		TickInterval: 5 * time.Millisecond,
+	}
+
+	var progressBuf bytes.Buffer
+	origStdout := os.Stdout
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = wPipe
+
+	dep, deployErr := p.Deploy(context.Background(), deploy.DeployInput{
+		WorkspaceRoot:  wsRoot,
+		SessionDir:     atlasDir,
+		Environment:    "production",
+		Token:          "mock-token",
+		ProgressWriter: &progressBuf,
+	})
+
+	_ = wPipe.Close()
+	os.Stdout = origStdout
+	var stdoutBuf bytes.Buffer
+	_, _ = stdoutBuf.ReadFrom(rPipe)
+	_ = rPipe.Close()
+
+	if deployErr != nil {
+		t.Fatalf("Deploy failed: %v", deployErr)
+	}
+	if dep == nil || dep.ServiceID != "srv-new" {
+		t.Fatalf("expected reprovisioned service srv-new, got %+v", dep)
+	}
+	if stdoutBuf.Len() != 0 {
+		t.Errorf("expected nothing written to os.Stdout, got %q", stdoutBuf.String())
+	}
+	if !strings.Contains(progressBuf.String(), "Previous Render service not found, reprovisioning...") {
+		t.Errorf("expected reprovision message in ProgressWriter, got %q", progressBuf.String())
+	}
+}

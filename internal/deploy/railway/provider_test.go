@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -420,7 +421,7 @@ func TestRailwayProvider_WaitForDeploymentReady_LiveHTTP(t *testing.T) {
 		HTTPClient: server.Client(),
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), server.URL, "")
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), server.URL, "", io.Discard)
 	if err != nil {
 		t.Fatalf("expected nil error on HTTP 200, got: %v", err)
 	}
@@ -441,7 +442,7 @@ func TestRailwayProvider_WaitForDeploymentReady_FailedStatus(t *testing.T) {
 		Runner: runner,
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "")
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "", io.Discard)
 	if err == nil {
 		t.Fatal("expected error on CRASHED status, got nil")
 	}
@@ -467,9 +468,33 @@ func TestRailwayProvider_WaitForDeploymentReady_Timeout(t *testing.T) {
 		PollTimeout:  25 * time.Millisecond,
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "")
+	var progressBuf bytes.Buffer
+	origStdout := os.Stdout
+	rPipe, wPipe, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatalf("os.Pipe: %v", pipeErr)
+	}
+	os.Stdout = wPipe
+
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "", &progressBuf)
+
+	_ = wPipe.Close()
+	os.Stdout = origStdout
+	var stdoutBuf bytes.Buffer
+	_, _ = stdoutBuf.ReadFrom(rPipe)
+	_ = rPipe.Close()
+
 	if err != nil {
 		t.Fatalf("expected nil error on timeout, got: %v", err)
+	}
+	if stdoutBuf.Len() != 0 {
+		t.Errorf("expected nothing written to os.Stdout, got %q", stdoutBuf.String())
+	}
+	if !strings.Contains(progressBuf.String(), ".") {
+		t.Errorf("expected polling dots in ProgressWriter, got %q", progressBuf.String())
+	}
+	if !strings.Contains(progressBuf.String(), "Warning: railway deployment readiness polling timed out") {
+		t.Errorf("expected timeout warning in ProgressWriter, got %q", progressBuf.String())
 	}
 }
 

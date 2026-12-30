@@ -30,13 +30,14 @@ atlas [path] [flags]
 | `--action <mode>` | Action mode: `build`, `test`, `deploy`, `test-and-deploy` (optional) |
 | `--provider <name>` | Deployment provider: `vercel`, `render`, `netlify`, `railway` (optional; `fly` is planned for v0.3.0) |
 | `--preview` | Deploy as a preview environment (supported by `vercel`, `netlify`, `railway`; cannot be combined with `--prod`) |
-| `--prod` | Deploy to production (default on `main`, `master`, detached `HEAD`, or non-git workspaces; cannot be combined with `--preview`) |
+| `--prod` | Deploy to production (default on `main`/`master`; detached `HEAD` and non-git workspaces default to `production` only in interactive mode; cannot be combined with `--preview`) |
 | `--output-dir <path>` | Manually specify the static output directory for deployment (optional) |
 | `--health-path <path>` | Custom post-deploy HTTP health check path (e.g. `/api/health`) |
 | `--health-status <codes>` | Expected HTTP status code(s) for health check (e.g. `--health-status 200 --health-status 204`) |
 | `--health-timeout <dur>` | Per-request HTTP health check timeout (e.g. `15s`) |
 | `--allow-dirty` | Skip the uncommitted-changes check and proceed anyway |
 | `--auto-rollback-on-unhealthy` | Automatically rollback without prompting if post-deploy health check fails |
+| `--deploy-patched` | Allow deploying uncommitted AI-applied build fixes in non-interactive/headless runs (not supported on `render`, which builds the pushed remote commit) |
 | `--strict-env` | Abort deployment if any required environment variables are missing from local environment or .env files |
 | `--yes`, `-y`, `--non-interactive` | Auto-approve deployment and run non-interactively without prompting |
 | `--json` | Output in machine-readable JSON format and suppress interactive prompts |
@@ -64,7 +65,7 @@ health_check:
 
 <Callout type="info">
   **Preview vs Production Defaults**  
-  When neither `--preview`/`--prod` nor `atlas.yaml`'s `environment` is set, Atlas deploys `main`, `master`, detached `HEAD` (e.g. release tags), and non-git directories to `production`. Feature branches default to `preview` on `vercel`, `netlify`, and `railway` (on `render`, feature branches warn and deploy to `production`; explicit `--preview` fails fast). Preview deployments run health checks but never overwrite production's `.atlas/last_healthy.json`.
+  When neither `--preview`/`--prod` nor `atlas.yaml`'s `environment` is set, Atlas deploys `main` and `master` to `production`, and `pull_request` / `pull_request_target` events to `preview` (or fails fast on `render`). In headless mode (`--yes`/`--non-interactive`/`--json`), detached `HEAD` or unknown branches require an explicit `--prod` or `--preview` (or `environment` in `atlas.yaml`). Feature branches default to `preview` on `vercel`, `netlify`, and `railway`; on `render`, feature branches fail fast without `--prod` (or `environment: production`). Preview deployments run health checks but never overwrite production's `.atlas/last_healthy.json`.
 </Callout>
 
 <Callout type="info">
