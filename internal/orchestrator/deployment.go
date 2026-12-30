@@ -40,6 +40,7 @@ type DeploymentState struct {
 
 const deploymentFile = "deployment.json"
 const lastHealthyFile = "last_healthy.json"
+const lastPreviewFile = "last_preview.json"
 
 // NewDeployment returns a DeploymentState with sane defaults for the given
 // provider. The provider is the only value written this week.
@@ -73,12 +74,11 @@ func LoadDeployment(dir string) (*DeploymentState, error) {
 	return &d, nil
 }
 
-// SaveLastHealthy persists the last healthy deployment for provider in atlasDir/last_healthy.json.
-func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
+func withDeploymentFileLock(atlasDir, filename string, fn func() error) error {
 	if err := os.MkdirAll(atlasDir, 0o755); err != nil {
 		return err
 	}
-	lockPath := filepath.Join(atlasDir, "last_healthy.json.lock")
+	lockPath := filepath.Join(atlasDir, filename+".lock")
 	var lockFile *os.File
 	var err error
 	const maxAttempts = 50
@@ -104,32 +104,34 @@ func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
 		_ = os.Remove(lockPath)
 	}()
 
-	m := make(map[string]*deploy.Deployment)
-	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if m == nil {
-		m = make(map[string]*deploy.Deployment)
-	}
-	m[provider] = d
-	return state.SaveJSON(atlasDir, lastHealthyFile, m)
+	return fn()
 }
 
-// LoadLastHealthy loads the last healthy deployment for provider from atlasDir/last_healthy.json.
-// If the file does not exist, it returns (nil, nil).
-func LoadLastHealthy(atlasDir, provider string) (*deploy.Deployment, error) {
-	m, err := ListLastHealthy(atlasDir)
+func saveDeploymentRecord(atlasDir, filename, provider string, d *deploy.Deployment) error {
+	return withDeploymentFileLock(atlasDir, filename, func() error {
+		m := make(map[string]*deploy.Deployment)
+		if err := state.LoadJSON(atlasDir, filename, &m); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if m == nil {
+			m = make(map[string]*deploy.Deployment)
+		}
+		m[provider] = d
+		return state.SaveJSON(atlasDir, filename, m)
+	})
+}
+
+func loadDeploymentRecord(atlasDir, filename, provider string) (*deploy.Deployment, error) {
+	m, err := listDeploymentRecords(atlasDir, filename)
 	if err != nil {
 		return nil, err
 	}
 	return m[provider], nil
 }
 
-// ListLastHealthy loads all recorded last healthy deployments from atlasDir/last_healthy.json.
-// If the file does not exist, it returns an empty map and nil error.
-func ListLastHealthy(atlasDir string) (map[string]*deploy.Deployment, error) {
+func listDeploymentRecords(atlasDir, filename string) (map[string]*deploy.Deployment, error) {
 	var m map[string]*deploy.Deployment
-	if err := state.LoadJSON(atlasDir, lastHealthyFile, &m); err != nil {
+	if err := state.LoadJSON(atlasDir, filename, &m); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return map[string]*deploy.Deployment{}, nil
 		}
@@ -139,4 +141,83 @@ func ListLastHealthy(atlasDir string) (map[string]*deploy.Deployment, error) {
 		return map[string]*deploy.Deployment{}, nil
 	}
 	return m, nil
+}
+
+func deploymentsMatch(a, b *deploy.Deployment) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.ProviderRef == b.ProviderRef &&
+		a.URL == b.URL &&
+		a.ProjectID == b.ProjectID &&
+		a.ServiceID == b.ServiceID &&
+		a.Environment == b.Environment &&
+		a.DeployedAt.UTC().Equal(b.DeployedAt.UTC())
+}
+
+func removeDeploymentRecord(atlasDir, filename, provider string, target *deploy.Deployment) error {
+	return withDeploymentFileLock(atlasDir, filename, func() error {
+		m := make(map[string]*deploy.Deployment)
+		if err := state.LoadJSON(atlasDir, filename, &m); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if target != nil {
+			existing := m[provider]
+			if !deploymentsMatch(existing, target) {
+				return nil
+			}
+		}
+		delete(m, provider)
+		if len(m) == 0 {
+			if err := os.Remove(filepath.Join(atlasDir, filename)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		}
+		return state.SaveJSON(atlasDir, filename, m)
+	})
+}
+
+// SaveLastHealthy persists the last healthy deployment for provider in atlasDir/last_healthy.json.
+func SaveLastHealthy(atlasDir, provider string, d *deploy.Deployment) error {
+	return saveDeploymentRecord(atlasDir, lastHealthyFile, provider, d)
+}
+
+// LoadLastHealthy loads the last healthy deployment for provider from atlasDir/last_healthy.json.
+// If the file does not exist, it returns (nil, nil).
+func LoadLastHealthy(atlasDir, provider string) (*deploy.Deployment, error) {
+	return loadDeploymentRecord(atlasDir, lastHealthyFile, provider)
+}
+
+// ListLastHealthy loads all recorded last healthy deployments from atlasDir/last_healthy.json.
+// If the file does not exist, it returns an empty map and nil error.
+func ListLastHealthy(atlasDir string) (map[string]*deploy.Deployment, error) {
+	return listDeploymentRecords(atlasDir, lastHealthyFile)
+}
+
+// SaveLastPreview persists the last preview deployment for provider in atlasDir/last_preview.json.
+func SaveLastPreview(atlasDir, provider string, d *deploy.Deployment) error {
+	return saveDeploymentRecord(atlasDir, lastPreviewFile, provider, d)
+}
+
+// LoadLastPreview loads the last preview deployment for provider from atlasDir/last_preview.json.
+// If the file does not exist, it returns (nil, nil).
+func LoadLastPreview(atlasDir, provider string) (*deploy.Deployment, error) {
+	return loadDeploymentRecord(atlasDir, lastPreviewFile, provider)
+}
+
+// ListLastPreview loads all recorded last preview deployments from atlasDir/last_preview.json.
+// If the file does not exist, it returns an empty map and nil error.
+func ListLastPreview(atlasDir string) (map[string]*deploy.Deployment, error) {
+	return listDeploymentRecords(atlasDir, lastPreviewFile)
+}
+
+// RemoveLastPreview deletes the preview deployment record for provider from atlasDir/last_preview.json.
+// If target is non-nil, the record is only deleted if it matches target.
+// If no records remain, the file is removed.
+func RemoveLastPreview(atlasDir, provider string, target *deploy.Deployment) error {
+	return removeDeploymentRecord(atlasDir, lastPreviewFile, provider, target)
 }

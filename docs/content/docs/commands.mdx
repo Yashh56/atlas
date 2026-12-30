@@ -29,6 +29,8 @@ atlas [path] [flags]
 | `--agent <name>` | External coding-agent CLI for read-only `FixCode` diagnosis (`claude`, `codex`, `agy`; cannot be combined with `--model`) |
 | `--action <mode>` | Action mode: `build`, `test`, `deploy`, `test-and-deploy` (optional) |
 | `--provider <name>` | Deployment provider: `vercel`, `render`, `netlify`, `railway` (optional; `fly` is planned for v0.3.0) |
+| `--preview` | Deploy as a preview environment (supported by `vercel`, `netlify`, `railway`; cannot be combined with `--prod`) |
+| `--prod` | Deploy to production (default on `main`, `master`, detached `HEAD`, or non-git workspaces; cannot be combined with `--preview`) |
 | `--output-dir <path>` | Manually specify the static output directory for deployment (optional) |
 | `--health-path <path>` | Custom post-deploy HTTP health check path (e.g. `/api/health`) |
 | `--health-status <codes>` | Expected HTTP status code(s) for health check (e.g. `--health-status 200 --health-status 204`) |
@@ -46,6 +48,7 @@ Repositories can commit an `atlas.yaml` (or `atlas.yml`) file in the target proj
 ```yaml
 provider: railway
 action: test-and-deploy
+environment: production
 model: groq
 strict_env: true
 build:
@@ -58,6 +61,11 @@ health_check:
   status: [200, 204]
   timeout: 15s
 ```
+
+<Callout type="info">
+  **Preview vs Production Defaults**  
+  When neither `--preview`/`--prod` nor `atlas.yaml`'s `environment` is set, Atlas deploys `main`, `master`, detached `HEAD` (e.g. release tags), and non-git directories to `production`. Feature branches default to `preview` on `vercel`, `netlify`, and `railway` (on `render`, feature branches warn and deploy to `production`; explicit `--preview` fails fast). Preview deployments run health checks but never overwrite production's `.atlas/last_healthy.json`.
+</Callout>
 
 <Callout type="info">
   **Interactive Wizard**  
@@ -456,6 +464,35 @@ atlas logs [path] [flags]
 | `--follow` | Stream logs continuously |
 | `--provider <name>` | Override the deployment provider recorded in session state |
 | `--session <id>` | Inspect a specific session ID (defaults to latest) |
+
+---
+
+## `atlas preview delete`
+
+Delete the last recorded preview deployment tracked in `.atlas/last_preview.json` without touching production or `.atlas/last_healthy.json`.
+
+```bash
+atlas preview delete [path] [flags]
+# Alias: atlas preview rm [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`; `railway` is not supported because `railway down` cannot bind deletion to a specific deployment ID). If omitted, `provider` from `atlas.yaml` takes precedence; single-record fallback from `.atlas/last_preview.json` applies only when no provider is configured |
+| `--dir <path>` | Target subdirectory within a monorepo |
+| `--workspace <name>` | Target package name within a monorepo |
+| `--yes`, `-y` | Confirm deletion non-interactively (required when running in CI or with `--json`) |
+| `--json` | Emit machine-readable `PreviewDeleteSummary` JSON |
+
+```bash
+# Interactive confirmation
+$ atlas preview delete ./apps/web --provider vercel
+
+# Non-interactive CI cleanup
+$ atlas preview rm . --provider netlify --yes --json
+```
 
 ---
 

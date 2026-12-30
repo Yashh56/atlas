@@ -24,6 +24,7 @@ Commit an `atlas.yaml` (or `atlas.yml`) file in your target project root (`ws.Ro
 ```yaml
 provider: railway
 action: test-and-deploy
+environment: production
 model: groq
 allow_dirty: false
 strict_env: true
@@ -50,6 +51,7 @@ health_check:
 |---|---|---|---|
 | `provider` | `string` | `vercel`, `netlify`, `render`, `railway` | `--provider` |
 | `action` | `string` | `build`, `test`, `deploy`, `test-and-deploy` | `--action` |
+| `environment` | `string` | `preview`, `production` (defaults via branch detection) | `--preview` / `--prod` |
 | `model` | `string` | Any supported provider or model alias (or `none`) | `--model` |
 | `agent` | `string` | `claude`, `codex`, `agy` (cannot be combined with `model`) | `--agent` |
 | `allow_dirty` | `bool` | `true` / `false` | `--allow-dirty` |

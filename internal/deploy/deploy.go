@@ -22,6 +22,8 @@ type Deployment struct {
 	ProviderRef   string // opaque reference used for rollback (e.g., deploy ID, commit SHA, or URL)
 	SiteID        string `json:"site_id,omitempty"`
 	ServiceID     string `json:"service_id,omitempty"`
+	ProjectID     string `json:"project_id,omitempty"`
+	Environment   string `json:"environment,omitempty"`
 	DeployedAt    time.Time
 	WorkspaceRoot string
 }
@@ -36,4 +38,9 @@ type Provider interface {
 
 type LogStreamer interface {
 	Logs(ctx context.Context, d *Deployment, w io.Writer, follow bool) error
+}
+
+// PreviewDeleter is implemented by providers that can delete a preview deployment.
+type PreviewDeleter interface {
+	DeletePreview(ctx context.Context, d *Deployment, in DeployInput) error
 }

@@ -39,6 +39,11 @@ To trigger a deployment, use:
 atlas /path/to/project --action deploy --provider render
 ```
 
+<Callout type="warn">
+  **Preview Deployments Not Supported Ad-Hoc**  
+  Render's REST API does not provide a standalone endpoint to trigger non-PR preview deployments. Passing `--preview` (or setting `environment: preview` in `atlas.yaml`) fails fast with an error. When no environment is specified on a feature branch, Atlas warns and deploys to `production`. Use Render Blueprints / PR previews for branch previews.
+</Callout>
+
 ### Git Push Preconditions
 Because Render builds and deploys your code directly from the connected remote Git repository (e.g., GitHub, GitLab), **Atlas enforces a strict push-check for Render deployments**.
 
@@ -64,5 +69,6 @@ When you run a deployment, Atlas performs the following steps:
 | **Static & Frontend Apps** | Supported | Auto-creates `static_site` service on Render |
 | **Backend Services (Node, Go, Python/Django)** | Supported | Auto-creates `web_service` and builds from repo |
 | **Clean Git / Remote Push Required** | Yes | `GitValidate` enforces a clean tree and pushed `HEAD`; failures halt the orchestrator before deployment |
+| **Preview Deployments** | Unsupported (API) | Explicit `--preview` fails fast; use Render PR previews or `--prod` |
 | **Synthetic Health Checks** | Supported | Polls live URL after Render deploy reaches live status |
 | **Automated Rollback** | Supported | Re-triggers Render deploy pinned to `LastHealthyDeployment` commit SHA persisted in `.atlas/last_healthy.json` |

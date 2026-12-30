@@ -23,12 +23,21 @@ type VercelProvider struct{}
 
 func (v *VercelProvider) Name() string { return "vercel" }
 
-func (v *VercelProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
-	// If a token is provided in the input, we use it. Otherwise, we rely on the Vercel CLI's internal session.
-	args := []string{"deploy", "--prod", "--yes", "--cwd", in.WorkspaceRoot}
+func buildDeployArgs(in deploy.DeployInput) []string {
+	args := []string{"deploy"}
+	if !strings.EqualFold(in.Environment, "preview") {
+		args = append(args, "--prod")
+	}
+	args = append(args, "--yes", "--cwd", in.WorkspaceRoot)
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}
+	return args
+}
+
+func (v *VercelProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
+	// If a token is provided in the input, we use it. Otherwise, we rely on the Vercel CLI's internal session.
+	args := buildDeployArgs(in)
 
 	// We reuse tools.RunCommand to execute the CLI.
 	// We don't need a session here since we just want to run a simple command and get output.
@@ -82,6 +91,46 @@ func (v *VercelProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 	}
 	if !res.Success {
 		return fmt.Errorf("vercel rollback failed: %s\nOutput:\n%s", res.Error, res.Output)
+	}
+	return nil
+}
+
+func buildDeletePreviewArgs(d *deploy.Deployment, in deploy.DeployInput) ([]string, error) {
+	var target string
+	if d != nil {
+		target = d.ProviderRef
+		if target == "" {
+			target = d.URL
+		}
+	}
+	if target == "" {
+		return nil, fmt.Errorf("vercel preview delete: missing deployment URL or ID")
+	}
+	args := []string{"remove", target, "--safe", "--yes"}
+	if in.Token != "" {
+		args = append(args, "--token", in.Token)
+	}
+	return args, nil
+}
+
+func (v *VercelProvider) DeletePreview(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+	args, err := buildDeletePreviewArgs(d, in)
+	if err != nil {
+		return err
+	}
+
+	cmdTool := tools.RunCommand{
+		Command: "vercel",
+		Args:    args,
+		Dir:     in.WorkspaceRoot,
+	}
+
+	res, err := cmdTool.Execute(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("vercel preview delete execution failed: %w", err)
+	}
+	if !res.Success {
+		return fmt.Errorf("vercel preview delete failed: %s\nOutput:\n%s", res.Error, res.Output)
 	}
 	return nil
 }

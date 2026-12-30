@@ -54,19 +54,42 @@ func (a Action) IsDeploy() bool {
 
 // RunOptions carries per-invocation flags from the CLI into the pipeline.
 type RunOptions struct {
-	AllowDirty     bool
-	ModelOverride  string
-	AgentOverride  string
-	Action         Action
-	IsInteractive  bool
-	NonInteractive bool
-	OutputDir      string
-	AutoRollback   bool
-	JSONMode       bool
-	StrictEnv      bool
-	BuildCommand   string
-	TestCommand    string
-	HealthCheck    deploy.HealthCheckOptions
+	AllowDirty          bool
+	ModelOverride       string
+	AgentOverride       string
+	EnvironmentOverride string
+	Action              Action
+	IsInteractive       bool
+	NonInteractive      bool
+	OutputDir           string
+	AutoRollback        bool
+	JSONMode            bool
+	StrictEnv           bool
+	BuildCommand        string
+	TestCommand         string
+	HealthCheck         deploy.HealthCheckOptions
+}
+
+func resolveDeployEnvironment(override, branch, providerName string) (env string, warning string, err error) {
+	ov := strings.ToLower(strings.TrimSpace(override))
+	if ov != "" {
+		if ov != "preview" && ov != "production" {
+			return "", "", fmt.Errorf("invalid environment %q: must be preview or production", override)
+		}
+		if ov == "preview" && strings.EqualFold(providerName, "render") {
+			return "", "", fmt.Errorf("render does not support ad-hoc preview deployments via API; use --prod or Render PR previews")
+		}
+		return ov, "", nil
+	}
+
+	b := strings.TrimSpace(branch)
+	if b == "" || b == "main" || b == "master" || b == "HEAD" {
+		return "production", "", nil
+	}
+	if strings.EqualFold(providerName, "render") {
+		return "production", fmt.Sprintf("render does not support ad-hoc preview deployments via API; deploying branch %q to production", b), nil
+	}
+	return "preview", "", nil
 }
 
 // PipelineSummary is emitted to stdout on run completion when JSONMode is enabled.
@@ -195,6 +218,29 @@ func Run(ctx context.Context, workspacePath, providerName string, opts RunOption
 	}
 	if runErr != nil {
 		return runErr
+	}
+
+	if dep != nil {
+		branch := ""
+		if proj, loadErr := LoadProject(sessDir); loadErr == nil && proj != nil && proj.Git.Branch != nil {
+			branch = *proj.Git.Branch
+		}
+		env, envWarn, envErr := resolveDeployEnvironment(opts.EnvironmentOverride, branch, providerName)
+		if envErr != nil {
+			return envErr
+		}
+		if envWarn == "" && opts.EnvironmentOverride == "" && strings.TrimSpace(branch) == "" && ws.GitRoot != "" {
+			envWarn = "could not determine git branch; defaulting deployment environment to production"
+		}
+		if envWarn != "" {
+			if opts.JSONMode {
+				fmt.Fprintf(os.Stderr, "warning: %s\n", envWarn)
+			} else {
+				fmt.Printf("%s %s\n", styleWarn, envWarn)
+			}
+		}
+		dep.Environment = env
+		_ = SaveDeployment(sessDir, dep)
 	}
 
 	runErr = executeBuildLoop(ctx, ws, sess, sessDir, planner, llmModel, commitSHA, framework, packageManager, providerName, opts)
@@ -1310,8 +1356,14 @@ func executeDeploy(
 		Token:         token,
 	}
 
+	isProd := strings.EqualFold(dep.Environment, "production") || dep.Environment == ""
 	deployRes, err := provider.Deploy(ctx, deployInput)
 	if err != nil {
+		if !isProd && deployRes != nil {
+			if saveErr := SaveLastPreview(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: failed to persist last preview deployment: %v\n", saveErr)
+			}
+		}
 		planner.Failed = append(planner.Failed, "deploy")
 		_ = SavePlanner(sessDir, planner)
 		return fmt.Errorf("deployment failed: %w", err)
@@ -1320,11 +1372,17 @@ func executeDeploy(
 	RecordDeployment(dep, deployRes.URL)
 	_ = SaveDeployment(sessDir, dep)
 
+	if !isProd {
+		if saveErr := SaveLastPreview(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to persist last preview deployment: %v\n", saveErr)
+		}
+	}
+
 	if !opts.JSONMode {
 		fmt.Printf("\n%s\n\n", cliutil.FormatBox(fmt.Sprintf("%s Deployed successfully to %s", cliutil.IconSuccess, cliutil.StyleHighlight.Render(deployRes.URL))))
 		fmt.Printf("%s Running post-deployment health check...\n", styleArrow)
 	}
-	if dep.LastHealthyDeployment == nil {
+	if isProd && dep.LastHealthyDeployment == nil {
 		if prevHealthy, err := LoadLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName); err == nil && prevHealthy != nil {
 			usePrev := true
 			if providerName == "netlify" && prevHealthy.SiteID != "" {
@@ -1343,14 +1401,22 @@ func executeDeploy(
 		if !opts.JSONMode {
 			fmt.Printf("%s Health check passed!\n", styleCheck)
 		}
-		dep.LastHealthyDeployment = deployRes
-		_ = SaveDeployment(sessDir, dep)
-		if saveErr := SaveLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to persist last healthy deployment: %v\n", saveErr)
+		if isProd {
+			dep.LastHealthyDeployment = deployRes
+			_ = SaveDeployment(sessDir, dep)
+			if saveErr := SaveLastHealthy(filepath.Join(ws.Root, ".atlas"), providerName, deployRes); saveErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: failed to persist last healthy deployment: %v\n", saveErr)
+			}
 		}
 	} else {
 		if !opts.JSONMode {
 			fmt.Printf("%s Health check failed: %v\n", styleCross, healthErr)
+		}
+
+		if !isProd {
+			planner.Failed = append(planner.Failed, "deploy")
+			_ = SavePlanner(sessDir, planner)
+			return fmt.Errorf("preview deployment health check failed: %v", healthErr)
 		}
 
 		if dep.LastHealthyDeployment == nil {

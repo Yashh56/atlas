@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Yashh56/atlas/internal/config"
+	"github.com/Yashh56/atlas/internal/deploy"
 	"github.com/Yashh56/atlas/internal/session"
 	"github.com/Yashh56/atlas/internal/state"
 	"github.com/Yashh56/atlas/internal/tools"
@@ -521,5 +523,139 @@ func TestRevertBackups_CleanCreatedFiles(t *testing.T) {
 	}
 	if len(remaining) != 0 {
 		t.Errorf("expected created_files.json cleared, got %v", remaining)
+	}
+}
+
+func TestResolveDeployEnvironment(t *testing.T) {
+	cases := []struct {
+		name     string
+		override string
+		branch   string
+		provider string
+		wantEnv  string
+		wantWarn bool
+		wantErr  string
+	}{
+		{name: "explicit preview on vercel", override: "preview", branch: "main", provider: "vercel", wantEnv: "preview"},
+		{name: "explicit production on feature branch", override: "production", branch: "feat/foo", provider: "netlify", wantEnv: "production"},
+		{name: "explicit uppercase normalized", override: "PREVIEW", branch: "main", provider: "railway", wantEnv: "preview"},
+		{name: "invalid override", override: "staging", branch: "main", provider: "vercel", wantErr: "invalid environment"},
+		{name: "explicit preview on render errors", override: "preview", branch: "feat/foo", provider: "render", wantErr: "render does not support ad-hoc preview deployments"},
+		{name: "main branch auto prod", branch: "main", provider: "vercel", wantEnv: "production"},
+		{name: "master branch auto prod", branch: "master", provider: "netlify", wantEnv: "production"},
+		{name: "detached HEAD auto prod", branch: "HEAD", provider: "railway", wantEnv: "production"},
+		{name: "empty branch auto prod", branch: "", provider: "vercel", wantEnv: "production"},
+		{name: "feature branch on vercel auto preview", branch: "feat/login", provider: "vercel", wantEnv: "preview"},
+		{name: "feature branch on netlify auto preview", branch: "feat/login", provider: "netlify", wantEnv: "preview"},
+		{name: "feature branch on railway auto preview", branch: "feat/login", provider: "railway", wantEnv: "preview"},
+		{name: "feature branch on render falls back to prod with warning", branch: "feat/login", provider: "render", wantEnv: "production", wantWarn: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, warn, err := resolveDeployEnvironment(tc.override, tc.branch, tc.provider)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if env != tc.wantEnv {
+				t.Errorf("env = %q, want %q", env, tc.wantEnv)
+			}
+			if tc.wantWarn && warn == "" {
+				t.Errorf("expected non-empty warning for %s", tc.name)
+			}
+			if !tc.wantWarn && warn != "" {
+				t.Errorf("expected empty warning, got %q", warn)
+			}
+		})
+	}
+}
+
+type fakeDeployProvider struct {
+	name           string
+	deployURL      string
+	healthErr      error
+	rollbackCalled bool
+}
+
+func (f *fakeDeployProvider) Name() string { return f.name }
+
+func (f *fakeDeployProvider) Deploy(_ context.Context, _ deploy.DeployInput) (*deploy.Deployment, error) {
+	return &deploy.Deployment{
+		URL:         f.deployURL,
+		Provider:    f.name,
+		ProviderRef: "preview-ref",
+	}, nil
+}
+
+func (f *fakeDeployProvider) HealthCheck(_ context.Context, _ *deploy.Deployment) error {
+	return f.healthErr
+}
+
+func (f *fakeDeployProvider) Rollback(_ context.Context, _ *deploy.Deployment, _ deploy.DeployInput) error {
+	f.rollbackCalled = true
+	return nil
+}
+
+func TestExecuteDeploy_PreviewDoesNotOverwriteLastHealthyOrRollback(t *testing.T) {
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+	sessDir := filepath.Join(atlasDir, "sessions", "s-preview")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	existingProd := &deploy.Deployment{
+		URL:         "https://prod.example.com",
+		Provider:    "vercel",
+		ProviderRef: "prod-ref",
+	}
+	if err := SaveLastHealthy(atlasDir, "vercel", existingProd); err != nil {
+		t.Fatalf("SaveLastHealthy: %v", err)
+	}
+
+	// 1. Healthy preview deploy must NOT overwrite last_healthy.json
+	ws := &workspace.Workspace{Root: wsRoot, Exists: true}
+	dep := NewDeployment("vercel")
+	dep.Environment = "preview"
+	fp := &fakeDeployProvider{name: "vercel", deployURL: "https://preview.example.com"}
+	err := executeDeploy(context.Background(), ws, sessDir, NewPlanner("deploy"), &config.Config{}, dep, fp, "vercel", RunOptions{
+		NonInteractive: true,
+		JSONMode:       true,
+	})
+	if err != nil {
+		t.Fatalf("expected healthy preview deploy to succeed, got: %v", err)
+	}
+	gotHealthy, err := LoadLastHealthy(atlasDir, "vercel")
+	if err != nil {
+		t.Fatalf("LoadLastHealthy: %v", err)
+	}
+	if gotHealthy == nil || gotHealthy.URL != existingProd.URL {
+		t.Fatalf("expected last_healthy.json to stay %q, got %+v", existingProd.URL, gotHealthy)
+	}
+
+	// 2. Unhealthy preview deploy must NOT rollback production
+	depFail := NewDeployment("vercel")
+	depFail.Environment = "preview"
+	fpFail := &fakeDeployProvider{
+		name:      "vercel",
+		deployURL: "https://bad-preview.example.com",
+		healthErr: fmt.Errorf("status 500"),
+	}
+	err = executeDeploy(context.Background(), ws, sessDir, NewPlanner("deploy"), &config.Config{}, depFail, fpFail, "vercel", RunOptions{
+		NonInteractive: true,
+		JSONMode:       true,
+		AutoRollback:   true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "preview deployment health check failed") {
+		t.Fatalf("expected preview health check failure error, got: %v", err)
+	}
+	if fpFail.rollbackCalled {
+		t.Error("expected preview failure NOT to trigger production rollback")
 	}
 }

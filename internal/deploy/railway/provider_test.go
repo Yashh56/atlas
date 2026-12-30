@@ -420,7 +420,7 @@ func TestRailwayProvider_WaitForDeploymentReady_LiveHTTP(t *testing.T) {
 		HTTPClient: server.Client(),
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), server.URL)
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), server.URL, "")
 	if err != nil {
 		t.Fatalf("expected nil error on HTTP 200, got: %v", err)
 	}
@@ -441,7 +441,7 @@ func TestRailwayProvider_WaitForDeploymentReady_FailedStatus(t *testing.T) {
 		Runner: runner,
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable")
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "")
 	if err == nil {
 		t.Fatal("expected error on CRASHED status, got nil")
 	}
@@ -467,8 +467,175 @@ func TestRailwayProvider_WaitForDeploymentReady_Timeout(t *testing.T) {
 		PollTimeout:  25 * time.Millisecond,
 	}
 
-	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable")
+	err := provider.waitForDeploymentReady(context.Background(), t.TempDir(), "http://127.0.0.1:0/unreachable", "")
 	if err != nil {
 		t.Fatalf("expected nil error on timeout, got: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestRailwayProvider_Deploy_PreviewVsProd(t *testing.T) {
+	cases := []struct {
+		name      string
+		env       string
+		serviceID string
+		wantEnv   bool
+	}{
+		{name: "preview passes --environment preview", env: "preview", wantEnv: true},
+		{name: "preview with service ID scopes domain lookup", env: "preview", serviceID: "svc_456", wantEnv: true},
+		{name: "production omits --environment", env: "production", wantEnv: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sessDir := t.TempDir()
+			wsDir := t.TempDir()
+			proj := map[string]any{
+				"railway_project_id": "proj_123",
+			}
+			if tc.serviceID != "" {
+				proj["railway_service_id"] = tc.serviceID
+			}
+			_ = state.SaveJSON(sessDir, "project.json", proj)
+
+			var upArgs []string
+			var domainArgs []string
+			runner := &fakeRunnerDynamic{
+				lookPaths: map[string]bool{"railway": true},
+				runFn: func(dir string, name string, args ...string) (string, error) {
+					if args[0] == "status" {
+						return "Project: proj_123 SUCCESS", nil
+					}
+					if args[0] == "up" {
+						upArgs = append([]string(nil), args...)
+						return "Deployed", nil
+					}
+					if args[0] == "domain" {
+						domainArgs = append([]string(nil), args...)
+						return "https://my-service.up.railway.app", nil
+					}
+					return "", errors.New("unexpected args")
+				},
+			}
+
+			fakeHTTP := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       http.NoBody,
+						Header:     make(http.Header),
+						Request:    req,
+					}, nil
+				}),
+			}
+
+			provider := &RailwayProvider{Runner: runner, HTTPClient: fakeHTTP}
+			dep, err := provider.Deploy(context.Background(), deploy.DeployInput{
+				WorkspaceRoot: wsDir,
+				SessionDir:    sessDir,
+				Environment:   tc.env,
+			})
+			if err != nil {
+				t.Fatalf("Deploy failed: %v", err)
+			}
+			upCmd := strings.Join(upArgs, " ")
+			if hasPreview := strings.Contains(upCmd, "--environment preview"); hasPreview != tc.wantEnv {
+				t.Errorf("up args = %q, want --environment preview = %v", upCmd, tc.wantEnv)
+			}
+			domainCmd := strings.Join(domainArgs, " ")
+			if hasPreview := strings.Contains(domainCmd, "--environment preview"); hasPreview != tc.wantEnv {
+				t.Errorf("domain args = %q, want --environment preview = %v", domainCmd, tc.wantEnv)
+			}
+			if tc.serviceID != "" {
+				wantSvc := "--service " + tc.serviceID
+				if !strings.Contains(domainCmd, wantSvc) {
+					t.Errorf("domain args = %q, want %q", domainCmd, wantSvc)
+				}
+			}
+			if tc.env == "preview" {
+				if dep.ProjectID != "proj_123" {
+					t.Errorf("expected ProjectID proj_123, got %q", dep.ProjectID)
+				}
+				if dep.Environment != "preview" {
+					t.Errorf("expected Environment preview, got %q", dep.Environment)
+				}
+			}
+		})
+	}
+
+	t.Run("partial preview returned when readiness fails", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"railway_project_id": "proj_123",
+			"railway_service_id": "svc_456",
+		})
+
+		var pollStatusArgs []string
+		statusCalls := 0
+		runner := &fakeRunnerDynamic{
+			lookPaths: map[string]bool{"railway": true},
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if args[0] == "status" {
+					statusCalls++
+					if statusCalls >= 2 {
+						pollStatusArgs = append([]string(nil), args...)
+					}
+					return "Project: proj_123\nDeployment Status: CRASHED", nil
+				}
+				if args[0] == "up" {
+					return "Deployed", nil
+				}
+				if args[0] == "domain" {
+					return "https://my-service.up.railway.app", nil
+				}
+				return "", errors.New("unexpected args")
+			},
+		}
+
+		fakeHTTP := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       http.NoBody,
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}),
+		}
+
+		provider := &RailwayProvider{Runner: runner, HTTPClient: fakeHTTP}
+		dep, err := provider.Deploy(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+			Environment:   "preview",
+		})
+		if err == nil || !strings.Contains(err.Error(), "railway deployment failed in cloud") {
+			t.Fatalf("expected cloud failure error, got: %v", err)
+		}
+		if got := strings.Join(pollStatusArgs, " "); got != "status --environment preview" {
+			t.Errorf("poll status args = %q, want %q", got, "status --environment preview")
+		}
+		if dep == nil {
+			t.Fatal("expected partial preview deployment to be returned on readiness failure")
+		}
+		if dep.ProjectID != "proj_123" || dep.ServiceID != "svc_456" || dep.Environment != "preview" {
+			t.Errorf("unexpected partial deployment: %+v", dep)
+		}
+		if dep.URL != "https://my-service.up.railway.app" {
+			t.Errorf("expected URL on partial deployment, got %q", dep.URL)
+		}
+	})
+}
+
+func TestRailwayProvider_NotPreviewDeleter(t *testing.T) {
+	var p deploy.Provider = &RailwayProvider{}
+	if _, ok := p.(deploy.PreviewDeleter); ok {
+		t.Fatal("RailwayProvider must not implement deploy.PreviewDeleter")
 	}
 }

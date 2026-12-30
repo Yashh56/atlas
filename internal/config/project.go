@@ -15,6 +15,7 @@ import (
 type ProjectConfig struct {
 	Provider     string                   `yaml:"provider"`
 	Action       string                   `yaml:"action"`
+	Environment  string                   `yaml:"environment,omitempty"`
 	Model        string                   `yaml:"model"`
 	Agent        string                   `yaml:"agent,omitempty"`
 	AllowDirty   *bool                    `yaml:"allow_dirty"`
@@ -91,6 +92,7 @@ func LoadProject(workspaceRoot string) (*ProjectConfig, error) {
 		return nil, err
 	}
 	cfg.Action = strings.TrimSpace(cfg.Action)
+	cfg.Environment = strings.ToLower(strings.TrimSpace(cfg.Environment))
 	cfg.Agent = strings.ToLower(strings.TrimSpace(cfg.Agent))
 
 	return &cfg, nil
@@ -102,6 +104,14 @@ func (c *ProjectConfig) validate(path string) error {
 		case "build", "test", "deploy", "test-and-deploy":
 		default:
 			return fmt.Errorf("invalid action %q in %s: must be one of build, test, deploy, test-and-deploy", c.Action, path)
+		}
+	}
+
+	if env := strings.ToLower(strings.TrimSpace(c.Environment)); env != "" {
+		switch env {
+		case "preview", "production":
+		default:
+			return fmt.Errorf("invalid environment %q in %s: must be one of preview, production", c.Environment, path)
 		}
 	}
 

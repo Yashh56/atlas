@@ -123,9 +123,26 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	}
 
 	// 3. Deploy via railway up --detach
+	isPreview := strings.EqualFold(in.Environment, "preview")
+	targetEnv := ""
+	if isPreview {
+		targetEnv = "preview"
+	}
+	projectID := ""
+	if proj.RailwayProjectID != nil {
+		projectID = *proj.RailwayProjectID
+	}
+	serviceID := ""
+	if proj.RailwayServiceID != nil {
+		serviceID = *proj.RailwayServiceID
+	}
+
 	upArgs := []string{"up", "--detach"}
-	if proj.RailwayServiceID != nil && *proj.RailwayServiceID != "" {
-		upArgs = append(upArgs, "--service", *proj.RailwayServiceID)
+	if isPreview {
+		upArgs = append(upArgs, "--environment", "preview")
+	}
+	if serviceID != "" {
+		upArgs = append(upArgs, "--service", serviceID)
 	}
 
 	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" {
@@ -137,10 +154,25 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		return nil, fmt.Errorf("railway deploy failed: %w (output: %s)", err, upOut)
 	}
 
+	var previewDep *deploy.Deployment
+	if isPreview {
+		previewDep = &deploy.Deployment{
+			Provider:      "railway",
+			ProjectID:     projectID,
+			ServiceID:     serviceID,
+			Environment:   "preview",
+			DeployedAt:    time.Now().UTC(),
+			WorkspaceRoot: in.WorkspaceRoot,
+		}
+		// Save state best-effort so project/service IDs persist even if subsequent steps fail.
+		_ = state.SaveJSON(in.SessionDir, "project.json", &proj)
+		_ = state.SaveJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
+	}
+
 	// 4. Ensure public domain
-	domainOut, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", "domain")
+	domainOut, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", buildDomainArgs("", targetEnv, serviceID)...)
 	if err != nil {
-		domainOut, _ = p.runner().Run(ctx, in.WorkspaceRoot, "railway", "domain", "list")
+		domainOut, _ = p.runner().Run(ctx, in.WorkspaceRoot, "railway", buildDomainArgs("list", targetEnv, serviceID)...)
 	}
 
 	deployURL, err := parseRailwayDomain(domainOut)
@@ -148,13 +180,27 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		if u, fallbackErr := parseRailwayDomain(upOut); fallbackErr == nil {
 			deployURL = u
 		} else {
+			if isPreview {
+				return previewDep, fmt.Errorf("failed to resolve railway public domain: %w (domain output: %s)", err, domainOut)
+			}
 			return nil, fmt.Errorf("failed to resolve railway public domain: %w (domain output: %s)", err, domainOut)
 		}
 	}
 
+	if isPreview {
+		previewDep.URL = deployURL
+	}
+
 	// 5. Wait for deployment readiness
-	if err := p.waitForDeploymentReady(ctx, in.WorkspaceRoot, deployURL); err != nil {
+	if err := p.waitForDeploymentReady(ctx, in.WorkspaceRoot, deployURL, targetEnv); err != nil {
+		if isPreview {
+			return previewDep, err
+		}
 		return nil, err
+	}
+
+	if isPreview {
+		return previewDep, nil
 	}
 
 	providerRef := deployURL
@@ -178,12 +224,29 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 		URL:           deployURL,
 		Provider:      "railway",
 		ProviderRef:   providerRef,
+		ProjectID:     projectID,
+		ServiceID:     serviceID,
+		Environment:   "production",
 		DeployedAt:    time.Now().UTC(),
 		WorkspaceRoot: in.WorkspaceRoot,
 	}, nil
 }
 
-func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, deployURL string) error {
+func buildDomainArgs(subcmd, env, serviceID string) []string {
+	args := []string{"domain"}
+	if subcmd != "" {
+		args = append(args, subcmd)
+	}
+	if env != "" {
+		args = append(args, "--environment", env)
+	}
+	if serviceID != "" {
+		args = append(args, "--service", serviceID)
+	}
+	return args
+}
+
+func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, deployURL, env string) error {
 	timeout := p.pollTimeout()
 	interval := p.pollInterval()
 
@@ -211,8 +274,12 @@ func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, de
 			}
 		}
 
-		// 2. Check railway status or railway deployment list
-		statusOut, _ := p.runner().Run(pollCtx, wsRoot, "railway", "status")
+		// 2. Check railway status
+		statusArgs := []string{"status"}
+		if env != "" {
+			statusArgs = append(statusArgs, "--environment", env)
+		}
+		statusOut, _ := p.runner().Run(pollCtx, wsRoot, "railway", statusArgs...)
 		upperStatus := strings.ToUpper(statusOut)
 		if strings.Contains(upperStatus, "CRASHED") || strings.Contains(upperStatus, "FAILED") {
 			if printedDot {
