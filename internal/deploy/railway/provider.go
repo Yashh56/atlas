@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,6 +64,10 @@ type projectData struct {
 }
 
 func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*deploy.Deployment, error) {
+	progressOut := in.ProgressWriter
+	if progressOut == nil {
+		progressOut = os.Stdout
+	}
 	var proj projectData
 	if err := state.LoadJSON(in.SessionDir, "project.json", &proj); err != nil {
 		_ = state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
@@ -192,7 +197,7 @@ func (p *RailwayProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 	}
 
 	// 5. Wait for deployment readiness
-	if err := p.waitForDeploymentReady(ctx, in.WorkspaceRoot, deployURL, targetEnv); err != nil {
+	if err := p.waitForDeploymentReady(ctx, in.WorkspaceRoot, deployURL, targetEnv, progressOut); err != nil {
 		if isPreview {
 			return previewDep, err
 		}
@@ -246,7 +251,10 @@ func buildDomainArgs(subcmd, env, serviceID string) []string {
 	return args
 }
 
-func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, deployURL, env string) error {
+func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, deployURL, env string, progressOut io.Writer) error {
+	if progressOut == nil {
+		progressOut = os.Stdout
+	}
 	timeout := p.pollTimeout()
 	interval := p.pollInterval()
 
@@ -267,7 +275,7 @@ func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, de
 				_ = resp.Body.Close()
 				if resp.StatusCode < 400 {
 					if printedDot {
-						fmt.Println()
+						fmt.Fprintln(progressOut)
 					}
 					return nil
 				}
@@ -283,32 +291,32 @@ func (p *RailwayProvider) waitForDeploymentReady(ctx context.Context, wsRoot, de
 		upperStatus := strings.ToUpper(statusOut)
 		if strings.Contains(upperStatus, "CRASHED") || strings.Contains(upperStatus, "FAILED") {
 			if printedDot {
-				fmt.Println()
+				fmt.Fprintln(progressOut)
 			}
 			return fmt.Errorf("railway deployment failed in cloud: %s", statusOut)
 		}
 		if strings.Contains(upperStatus, "SUCCESS") {
 			if printedDot {
-				fmt.Println()
+				fmt.Fprintln(progressOut)
 			}
 			return nil
 		}
 
-		fmt.Print(".")
+		fmt.Fprint(progressOut, ".")
 		printedDot = true
 
 		select {
 		case <-ctx.Done():
 			if printedDot {
-				fmt.Println()
+				fmt.Fprintln(progressOut)
 			}
 			return ctx.Err()
 		case <-pollCtx.Done():
 			if printedDot {
-				fmt.Println()
+				fmt.Fprintln(progressOut)
 			}
 			// If timeout reached: log warning and continue so HealthCheck gets a chance
-			fmt.Printf("Warning: railway deployment readiness polling timed out after %v; proceeding to healthcheck...\n", timeout)
+			fmt.Fprintf(progressOut, "Warning: railway deployment readiness polling timed out after %v; proceeding to healthcheck...\n", timeout)
 			return nil
 		case <-ticker.C:
 		}

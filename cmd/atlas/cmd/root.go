@@ -39,6 +39,7 @@ var (
 	prodFlag           bool
 	outputDirFlag      string
 	autoRollbackFlag   bool
+	deployPatchedFlag  bool
 	nonInteractiveFlag bool
 	jsonFlag           bool
 	healthPathFlag     string
@@ -122,6 +123,7 @@ func init() {
 	rootCmd.Flags().BoolVar(&prodFlag, "prod", false, "deploy to production (default on main/master/detached HEAD)")
 	rootCmd.Flags().StringVar(&outputDirFlag, "output-dir", "", "manual output directory override (e.g. build, dist, out)")
 	rootCmd.Flags().BoolVar(&autoRollbackFlag, "auto-rollback-on-unhealthy", false, "automatically rollback without prompting if post-deploy health check fails")
+	rootCmd.Flags().BoolVar(&deployPatchedFlag, "deploy-patched", false, "allow deploying uncommitted AI-applied build fixes in non-interactive/headless runs")
 	rootCmd.Flags().BoolVarP(&nonInteractiveFlag, "yes", "y", false, "auto-approve deployment and run non-interactively without prompting")
 	rootCmd.Flags().BoolVar(&nonInteractiveFlag, "non-interactive", false, "run non-interactively without prompting (alias for -y/--yes)")
 	rootCmd.Flags().StringVar(&healthPathFlag, "health-path", "", "custom HTTP path for post-deployment health check (e.g. /api/health)")
@@ -336,6 +338,7 @@ func runPipeline(cmd *cobra.Command, args []string) error {
 		NonInteractive: nonInteractiveFlag || jsonFlag,
 		OutputDir:      outputDirFlag,
 		AutoRollback:   autoRollbackFlag,
+		DeployPatched:  deployPatchedFlag,
 		JSONMode:       jsonFlag,
 		StrictEnv:      strictEnvFlag,
 		BuildCommand:   buildCommand,

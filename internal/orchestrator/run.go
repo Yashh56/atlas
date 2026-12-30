@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -63,6 +64,7 @@ type RunOptions struct {
 	NonInteractive      bool
 	OutputDir           string
 	AutoRollback        bool
+	DeployPatched       bool
 	JSONMode            bool
 	StrictEnv           bool
 	BuildCommand        string
@@ -70,7 +72,12 @@ type RunOptions struct {
 	HealthCheck         deploy.HealthCheckOptions
 }
 
-func resolveDeployEnvironment(override, branch, providerName string) (env string, warning string, err error) {
+func isGitHubPREvent() bool {
+	ev := os.Getenv("GITHUB_EVENT_NAME")
+	return ev == "pull_request" || ev == "pull_request_target"
+}
+
+func resolveDeployEnvironment(override, branch, providerName string, isHeadless, isPR bool) (env string, warning string, err error) {
 	ov := strings.ToLower(strings.TrimSpace(override))
 	if ov != "" {
 		if ov != "preview" && ov != "production" {
@@ -82,12 +89,25 @@ func resolveDeployEnvironment(override, branch, providerName string) (env string
 		return ov, "", nil
 	}
 
+	if isPR {
+		if strings.EqualFold(providerName, "render") {
+			return "", "", fmt.Errorf("render does not support ad-hoc preview deployments via API; pass --prod (or set environment: production in atlas.yaml) or use Render PR previews")
+		}
+		return "preview", "", nil
+	}
+
 	b := strings.TrimSpace(branch)
-	if b == "" || b == "main" || b == "master" || b == "HEAD" {
+	if b == "main" || b == "master" {
 		return "production", "", nil
 	}
+	if b == "" || b == "HEAD" {
+		if isHeadless {
+			return "", "", fmt.Errorf("cannot infer deployment environment for detached HEAD or unknown branch in headless mode; pass --prod or --preview (or set environment in atlas.yaml)")
+		}
+		return "production", "could not determine git branch; defaulting deployment environment to production", nil
+	}
 	if strings.EqualFold(providerName, "render") {
-		return "production", fmt.Sprintf("render does not support ad-hoc preview deployments via API; deploying branch %q to production", b), nil
+		return "", "", fmt.Errorf("render does not support ad-hoc preview deployments; pass --prod (or set environment: production in atlas.yaml) to deploy branch %q to production", b)
 	}
 	return "preview", "", nil
 }
@@ -225,12 +245,10 @@ func Run(ctx context.Context, workspacePath, providerName string, opts RunOption
 		if proj, loadErr := LoadProject(sessDir); loadErr == nil && proj != nil && proj.Git.Branch != nil {
 			branch = *proj.Git.Branch
 		}
-		env, envWarn, envErr := resolveDeployEnvironment(opts.EnvironmentOverride, branch, providerName)
+		isHeadless := opts.NonInteractive || opts.JSONMode
+		env, envWarn, envErr := resolveDeployEnvironment(opts.EnvironmentOverride, branch, providerName, isHeadless, isGitHubPREvent())
 		if envErr != nil {
 			return envErr
-		}
-		if envWarn == "" && opts.EnvironmentOverride == "" && strings.TrimSpace(branch) == "" && ws.GitRoot != "" {
-			envWarn = "could not determine git branch; defaulting deployment environment to production"
 		}
 		if envWarn != "" {
 			if opts.JSONMode {
@@ -730,6 +748,7 @@ func executeBuildLoop(
 	buildSuccess := false
 	var prevBuildErrorSig string
 	var patchApplied bool
+	anyPatchApplied := false
 	stuckCount := 0
 	totalBuildAttempts := 0
 	const maxTotalBuildAttempts = 5
@@ -893,19 +912,32 @@ func executeBuildLoop(
 			os.RemoveAll(filepath.Join(sessDir, "backups"))
 
 			retry := planner.Retries["fix_and_rebuild"]
-			if retry.Count > 0 {
+			if anyPatchApplied {
+				diffArgs := []string{"diff", "--color=always"}
+				if opts.JSONMode {
+					diffArgs = []string{"diff"}
+				}
+				diffCmd := tools.RunCommand{
+					Command: "git",
+					Args:    diffArgs,
+					Dir:     ws.Root,
+				}
+				diffRes, diffErr := diffCmd.Execute(ctx, sess)
+
 				if !opts.JSONMode {
 					fmt.Printf("%s Build succeeded after %d fix attempt(s) (%.1fs)\n\n", cliutil.IconSuccess, retry.Count, durationSec)
 
 					// Show colorized diff of what was fixed
-					diffCmd := tools.RunCommand{
-						Command: "git",
-						Args:    []string{"diff", "--color=always"},
-						Dir:     ws.Root,
-					}
-					if diffRes, err := diffCmd.Execute(ctx, sess); err == nil && diffRes.Output != "" {
+					if diffErr == nil && diffRes.Output != "" {
 						fmt.Println(diffRes.Output)
 					}
+				}
+
+				if (opts.NonInteractive || opts.JSONMode) && !opts.DeployPatched && opts.Action.IsDeploy() {
+					if opts.JSONMode && diffErr == nil && diffRes.Output != "" {
+						fmt.Fprintln(os.Stderr, diffRes.Output)
+					}
+					return fmt.Errorf("build succeeded with uncommitted AI fixes; commit them or pass --deploy-patched to deploy")
 				}
 
 				if opts.IsInteractive && !opts.JSONMode {
@@ -1147,6 +1179,7 @@ func executeBuildLoop(
 				forceIncludeFile = fixRes.TargetFile
 				lastPatchError = ""
 				patchApplied = true
+				anyPatchApplied = true
 				if !opts.JSONMode {
 					fmt.Printf("%s Fix applied by %s (%.1fs)\n", styleCheck, modelLabel, time.Since(fixStart).Seconds())
 					fmt.Printf("  %s\n\n", fixRes.Output)
@@ -1349,11 +1382,16 @@ func executeDeploy(
 		}
 	}
 
+	progressOut := io.Writer(os.Stdout)
+	if opts.JSONMode {
+		progressOut = os.Stderr
+	}
 	deployInput := deploy.DeployInput{
-		WorkspaceRoot: ws.Root,
-		SessionDir:    sessDir,
-		Environment:   dep.Environment,
-		Token:         token,
+		WorkspaceRoot:  ws.Root,
+		SessionDir:     sessDir,
+		Environment:    dep.Environment,
+		Token:          token,
+		ProgressWriter: progressOut,
 	}
 
 	isProd := strings.EqualFold(dep.Environment, "production") || dep.Environment == ""

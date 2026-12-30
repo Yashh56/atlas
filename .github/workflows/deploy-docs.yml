@@ -83,4 +83,4 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-        run: atlas . --dir docs --yes --auto-rollback-on-unhealthy
+        run: atlas . --dir docs --prod --yes --auto-rollback-on-unhealthy

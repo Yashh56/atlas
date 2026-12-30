@@ -41,7 +41,7 @@ atlas /path/to/project --action deploy --provider render
 
 <Callout type="warn">
   **Preview Deployments Not Supported Ad-Hoc**  
-  Render's REST API does not provide a standalone endpoint to trigger non-PR preview deployments. Passing `--preview` (or setting `environment: preview` in `atlas.yaml`) fails fast with an error. When no environment is specified on a feature branch, Atlas warns and deploys to `production`. Use Render Blueprints / PR previews for branch previews.
+  Render's REST API does not provide a standalone endpoint to trigger non-PR preview deployments. Passing `--preview` (or setting `environment: preview` in `atlas.yaml`) fails fast with an error. Feature branches without `--prod` (or `environment: production` in `atlas.yaml`) also fail fast instead of deploying to `production`. Use Render Blueprints / PR previews for branch previews.
 </Callout>
 
 ### Git Push Preconditions
