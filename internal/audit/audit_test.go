@@ -269,3 +269,53 @@ func TestAuditWorkspace_TemplateError(t *testing.T) {
 	}
 }
 
+func TestAuditWorkspaceForEnv_PreviewVsProduction(t *testing.T) {
+	tmpDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tmpDir, ".env.example"), []byte("PREVIEW_ONLY=\nPROD_ONLY=\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, ".env.preview"), []byte("PREVIEW_ONLY=1\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, ".env.production"), []byte("PROD_ONLY=1\n"), 0644)
+
+	previewReport, err := AuditWorkspaceForEnv(tmpDir, "preview", "vercel", nil)
+	if err != nil {
+		t.Fatalf("AuditWorkspaceForEnv(preview) failed: %v", err)
+	}
+	if previewReport.FoundCount != 1 || previewReport.MissingCount != 1 {
+		t.Fatalf("preview counts = found:%d missing:%d, want 1/1", previewReport.FoundCount, previewReport.MissingCount)
+	}
+
+	prodReport, err := AuditWorkspaceForEnv(tmpDir, "production", "vercel", nil)
+	if err != nil {
+		t.Fatalf("AuditWorkspaceForEnv(production) failed: %v", err)
+	}
+	if prodReport.FoundCount != 1 || prodReport.MissingCount != 1 {
+		t.Fatalf("production counts = found:%d missing:%d, want 1/1", prodReport.FoundCount, prodReport.MissingCount)
+	}
+}
+
+func TestMergeRemoteEnvKeys(t *testing.T) {
+	report := &SecretAuditReport{
+		Secrets: []SecretItem{
+			{Key: "LOCAL_VAR", Status: StatusFoundLocal},
+			{Key: "REMOTE_VAR", Status: StatusMissing},
+			{Key: "STILL_MISSING", Status: StatusMissing},
+		},
+		FoundCount:   1,
+		MissingCount: 2,
+	}
+
+	MergeRemoteEnvKeys(report, []string{"REMOTE_VAR", "LOCAL_VAR", "UNUSED_REMOTE"})
+
+	if report.Secrets[0].Status != StatusFoundLocal {
+		t.Errorf("expected LOCAL_VAR to remain found_local, got %s", report.Secrets[0].Status)
+	}
+	if report.Secrets[1].Status != StatusFoundRemote {
+		t.Errorf("expected REMOTE_VAR to become found_remote, got %s", report.Secrets[1].Status)
+	}
+	if report.Secrets[2].Status != StatusMissing {
+		t.Errorf("expected STILL_MISSING to remain missing, got %s", report.Secrets[2].Status)
+	}
+	if report.FoundCount != 2 || report.MissingCount != 1 {
+		t.Errorf("counts = found:%d missing:%d, want 2/1", report.FoundCount, report.MissingCount)
+	}
+}
+

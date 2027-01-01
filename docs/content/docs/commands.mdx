@@ -394,7 +394,8 @@ atlas audit [path] [flags]
 
 | Flag | Description |
 |------|-------------|
-| `--provider <name>` | Target deployment provider (remote provider env sync is not yet implemented) |
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `render`, `railway`). Fetches configured **key names only** (never values) to mark missing keys as `found remote` |
+| `--env <env>` | Target environment for local `.env.<env>` files and remote key lookup (`preview` or `production`) |
 | `--strict` | Exit with code 1 if any missing environment variables are discovered |
 | `--dir <path>` | Target a specific subdirectory within a monorepo |
 | `--workspace <name>` | Target a specific package by name in a monorepo |
@@ -465,6 +466,67 @@ atlas logs [path] [flags]
 | `--follow` | Stream logs continuously |
 | `--provider <name>` | Override the deployment provider recorded in session state |
 | `--session <id>` | Inspect a specific session ID (defaults to latest) |
+
+---
+
+## `atlas preview list`
+
+List preview deployments from local `.atlas/history.json` (default) or live from the provider with `--live`.
+
+```bash
+atlas preview list [path] [flags]
+# Alias: atlas preview ls [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--provider <name>` | Filter by deployment provider (`--live` supports `vercel`, `netlify`) |
+| `--live` | Query the provider directly for all active preview deployments |
+| `--limit <n>` | Maximum number of preview deployments to display (default: `20`) |
+| `--dir <path>` | Target subdirectory within a monorepo |
+| `--workspace <name>` | Target package name within a monorepo |
+| `--json` | Emit machine-readable JSON array |
+
+```bash
+# Offline from .atlas/history.json
+$ atlas preview list ./apps/web
+
+# Live from Vercel
+$ atlas preview ls . --provider vercel --live
+```
+
+---
+
+## `atlas promote`
+
+Promote a previously tested preview deployment (from `.atlas/history.json`) to production without rebuilding, then run a post-promote health check and update `.atlas/last_healthy.json`.
+
+```bash
+atlas promote <id> [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--provider <name>` | Override/verify deployment provider (`vercel`, `netlify`; `railway` and `render` do not support build-artifact promotion) |
+| `--dir <path>` | Target subdirectory within a monorepo |
+| `--workspace <name>` | Target package name within a monorepo |
+| `--yes`, `-y` | Confirm promotion non-interactively (required in CI or with `--json`) |
+| `--health-path <path>` | Custom post-promote HTTP health check path |
+| `--health-status <codes>` | Expected HTTP status code(s) for post-promote health check |
+| `--health-timeout <dur>` | Per-request timeout for post-promote health check |
+| `--json` | Emit machine-readable `PromoteSummary` JSON |
+
+```bash
+# Promote by history ID or unique commit SHA prefix
+$ atlas promote dep_a1b2c3d4 ./apps/web
+
+# Non-interactive CI promotion
+$ atlas promote dep_a1b2c3d4 . --yes --json
+```
 
 ---
 

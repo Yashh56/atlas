@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -341,6 +342,90 @@ func (r *RenderProvider) fetchServiceURL(ctx context.Context, serviceID, token, 
 
 func (r *RenderProvider) HealthCheck(ctx context.Context, d *deploy.Deployment) error {
 	return deploy.HTTPHealthCheck(ctx, d.URL, 200)
+}
+
+func (r *RenderProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput) ([]string, error) {
+	var proj struct {
+		RenderServiceID *string `json:"render_service_id"`
+	}
+	if in.SessionDir != "" {
+		_ = state.LoadJSON(in.SessionDir, "project.json", &proj)
+	}
+
+	serviceID := ""
+	if proj.RenderServiceID != nil {
+		serviceID = *proj.RenderServiceID
+	}
+	if serviceID == "" && in.WorkspaceRoot != "" {
+		var wsProj struct {
+			RenderServiceID *string `json:"render_service_id"`
+		}
+		if err := state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &wsProj); err == nil && wsProj.RenderServiceID != nil {
+			serviceID = *wsProj.RenderServiceID
+		}
+	}
+	if serviceID == "" {
+		return nil, fmt.Errorf("render env list: no render_service_id found in project.json")
+	}
+
+	token := in.Token
+	if token == "" {
+		token = os.Getenv("RENDER_TOKEN")
+		if token == "" {
+			store, storeErr := credentials.Open()
+			if storeErr == nil && store != nil {
+				token, _ = store.GetSecret("render")
+			}
+		}
+	}
+	if token == "" {
+		return nil, fmt.Errorf("render env list: unauthorized. No RENDER_TOKEN or stored credential found")
+	}
+
+	baseURL := r.BaseURL
+	if baseURL == "" {
+		baseURL = "https://api.render.com"
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/services/%s/env-vars", baseURL, serviceID), nil)
+	if err != nil {
+		return nil, fmt.Errorf("render env list: creating request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("render env list: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		// Never include response body in error messages because it may contain secret values.
+		return nil, fmt.Errorf("render env list: api returned status %d", resp.StatusCode)
+	}
+
+	var items []struct {
+		EnvVar struct {
+			Key string `json:"key"`
+		} `json:"envVar"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		return nil, fmt.Errorf("render env list: failed to decode response: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item.EnvVar.Key != "" {
+			seen[item.EnvVar.Key] = struct{}{}
+		}
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys, nil
 }
 
 func (r *RenderProvider) Rollback(ctx context.Context, to *deploy.Deployment, in deploy.DeployInput) error {

@@ -120,3 +120,107 @@ func TestBuildDeletePreviewArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildListEnvKeysArgs(t *testing.T) {
+	previewArgs := buildListEnvKeysArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		Environment:   "preview",
+		Token:         "tok_p",
+	})
+	wantPreview := []string{"env", "list", "preview", "--cwd", "/tmp/app", "--token", "tok_p"}
+	if !slices.Equal(previewArgs, wantPreview) {
+		t.Errorf("preview args = %v, want %v", previewArgs, wantPreview)
+	}
+
+	prodArgs := buildListEnvKeysArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		Environment:   "production",
+	})
+	wantProd := []string{"env", "list", "production", "--cwd", "/tmp/app"}
+	if !slices.Equal(prodArgs, wantProd) {
+		t.Errorf("prod args = %v, want %v", prodArgs, wantProd)
+	}
+}
+
+func TestParseVercelEnvKeys_KeysOnlySortedDeduped(t *testing.T) {
+	tabular := `Vercel CLI 39.0.0
+ name               value               environments        created
+ STRIPE_KEY         sk_live_SECRET123   Production          2d ago
+ DATABASE_URL       postgres://pw       Production, Preview 5d ago
+ STRIPE_KEY         sk_prev_SECRET456   Preview             1d ago
+ lowercase_header   ignored             Production          1d ago
+`
+	got := parseVercelEnvKeys(tabular)
+	want := []string{"DATABASE_URL", "STRIPE_KEY"}
+	if !slices.Equal(got, want) {
+		t.Errorf("parseVercelEnvKeys(tabular) = %v, want %v", got, want)
+	}
+
+	jsonOut := `{"Z_KEY":"super_secret_z","A_KEY":"super_secret_a","bad_key":"ignored"}`
+	gotJSON := parseVercelEnvKeys(jsonOut)
+	wantJSON := []string{"A_KEY", "Z_KEY"}
+	if !slices.Equal(gotJSON, wantJSON) {
+		t.Errorf("parseVercelEnvKeys(json) = %v, want %v", gotJSON, wantJSON)
+	}
+}
+
+func TestBuildPromoteArgs(t *testing.T) {
+	tests := []struct {
+		name    string
+		dep     *deploy.Deployment
+		in      deploy.DeployInput
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "uses ProviderRef with token",
+			dep:  &deploy.Deployment{ProviderRef: "dpl_abc", URL: "https://prev.vercel.app"},
+			in:   deploy.DeployInput{WorkspaceRoot: "/tmp/app", Token: "tok_1"},
+			want: []string{"promote", "dpl_abc", "--yes", "--cwd", "/tmp/app", "--token", "tok_1"},
+		},
+		{
+			name: "falls back to URL",
+			dep:  &deploy.Deployment{URL: "https://prev.vercel.app"},
+			in:   deploy.DeployInput{WorkspaceRoot: "/tmp/app"},
+			want: []string{"promote", "https://prev.vercel.app", "--yes", "--cwd", "/tmp/app"},
+		},
+		{
+			name:    "empty target errors",
+			dep:     &deploy.Deployment{},
+			in:      deploy.DeployInput{WorkspaceRoot: "/tmp/app"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := buildPromoteArgs(tt.dep, tt.in)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("buildPromoteArgs() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && !slices.Equal(got, tt.want) {
+				t.Errorf("buildPromoteArgs() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseVercelPreviews(t *testing.T) {
+	output := `Vercel CLI 39.0.0
+  Age     Deployment                                   Status      Environment     Duration     Username
+  2m      https://app-prev1.vercel.app                 ● Ready     Preview         18s          alice
+  5m      https://app-prod1.vercel.app                 ● Ready     Production      22s          alice
+  9m      https://app-prev1.vercel.app                 ● Ready     Preview         15s          alice
+  1h      https://app-prev2.vercel.app                 ● Ready     Preview         20s          alice
+`
+	got := parseVercelPreviews(output)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 unique preview deployments, got %d: %+v", len(got), got)
+	}
+	if got[0].URL != "https://app-prev1.vercel.app" || got[0].Provider != "vercel" || got[0].Environment != "preview" || got[0].ProviderRef != "https://app-prev1.vercel.app" {
+		t.Errorf("unexpected preview[0]: %+v", got[0])
+	}
+	if got[1].URL != "https://app-prev2.vercel.app" {
+		t.Errorf("unexpected preview[1]: %+v", got[1])
+	}
+}

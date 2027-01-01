@@ -36,3 +36,25 @@ func TestPreviewDeleteCommandRegistration(t *testing.T) {
 		t.Errorf("expected persistent flag --json to be inherited by preview delete")
 	}
 }
+
+func TestPreviewListCommandRegistration(t *testing.T) {
+	list, _, err := rootCmd.Find([]string{"preview", "list"})
+	if err != nil || list == nil || list.Name() != "list" {
+		t.Fatalf("expected preview list subcommand, got cmd=%v err=%v", list, err)
+	}
+	if !slices.Contains(list.Aliases, "ls") {
+		t.Errorf("expected alias 'ls' on preview list, got %v", list.Aliases)
+	}
+	ls, _, err := rootCmd.Find([]string{"preview", "ls"})
+	if err != nil || ls == nil || ls.Name() != "list" {
+		t.Fatalf("expected preview ls to resolve to list, got cmd=%v err=%v", ls, err)
+	}
+	for _, flag := range []string{"provider", "live", "limit", "dir", "workspace"} {
+		if list.Flags().Lookup(flag) == nil {
+			t.Errorf("expected flag --%s on preview list", flag)
+		}
+	}
+	if list.InheritedFlags().Lookup("json") == nil {
+		t.Errorf("expected persistent flag --json to be inherited by preview list")
+	}
+}

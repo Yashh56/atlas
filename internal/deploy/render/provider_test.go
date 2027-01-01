@@ -465,3 +465,74 @@ func TestRenderProvider_Deploy_ReprovisionWritesToProgressWriter(t *testing.T) {
 		t.Errorf("expected reprovision message in ProgressWriter, got %q", progressBuf.String())
 	}
 }
+
+func TestRenderProvider_ListEnvKeys(t *testing.T) {
+	var p deploy.Provider = &render.RenderProvider{}
+	if _, ok := p.(deploy.Promoter); ok {
+		t.Fatal("RenderProvider must not implement deploy.Promoter")
+	}
+	if _, ok := p.(deploy.PreviewLister); ok {
+		t.Fatal("RenderProvider must not implement deploy.PreviewLister")
+	}
+
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+	_ = os.MkdirAll(atlasDir, 0o755)
+	_ = state.SaveJSON(atlasDir, "project.json", map[string]string{
+		"render_service_id": "srv-env-1",
+	})
+
+	t.Run("returns sorted keys only", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok-render" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/services/srv-env-1/env-vars" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[
+				{"envVar":{"key":"STRIPE_SECRET","value":"NEVER_RETURN_THIS"}},
+				{"envVar":{"key":"API_KEY","value":"OR_THIS"}},
+				{"envVar":{"key":"API_KEY","value":"DUPE"}}
+			]`))
+		}))
+		defer srv.Close()
+
+		rp := &render.RenderProvider{BaseURL: srv.URL}
+		keys, err := rp.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsRoot,
+			SessionDir:    atlasDir,
+			Token:         "tok-render",
+		})
+		if err != nil {
+			t.Fatalf("ListEnvKeys failed: %v", err)
+		}
+		if strings.Join(keys, ",") != "API_KEY,STRIPE_SECRET" {
+			t.Errorf("keys = %v, want [API_KEY STRIPE_SECRET]", keys)
+		}
+	})
+
+	t.Run("error does not leak response body", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"secret":"LEAKED_RENDER_BODY"}`))
+		}))
+		defer srv.Close()
+
+		rp := &render.RenderProvider{BaseURL: srv.URL}
+		_, err := rp.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsRoot,
+			SessionDir:    atlasDir,
+			Token:         "tok-render",
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if strings.Contains(err.Error(), "LEAKED_RENDER_BODY") {
+			t.Fatalf("response body leaked in error message: %v", err)
+		}
+	})
+}

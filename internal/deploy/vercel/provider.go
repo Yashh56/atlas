@@ -2,13 +2,15 @@ package vercel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"regexp"
+	"runtime"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/Yashh56/atlas/internal/credentials"
@@ -133,6 +135,168 @@ func (v *VercelProvider) DeletePreview(ctx context.Context, d *deploy.Deployment
 		return fmt.Errorf("vercel preview delete failed: %s\nOutput:\n%s", res.Error, res.Output)
 	}
 	return nil
+}
+
+var vercelEnvKeyRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+var vercelURLRe = regexp.MustCompile(`https://[a-zA-Z0-9\-\.]+\.vercel\.app`)
+
+func vercelEnvTarget(env string) string {
+	if strings.EqualFold(strings.TrimSpace(env), "preview") {
+		return "preview"
+	}
+	return "production"
+}
+
+func buildListEnvKeysArgs(in deploy.DeployInput) []string {
+	args := []string{"env", "list", vercelEnvTarget(in.Environment), "--cwd", in.WorkspaceRoot}
+	if in.Token != "" {
+		args = append(args, "--token", in.Token)
+	}
+	return args
+}
+
+func parseVercelEnvKeys(output string) []string {
+	seen := make(map[string]struct{})
+
+	trimmed := strings.TrimSpace(output)
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+			for k := range obj {
+				if vercelEnvKeyRe.MatchString(k) {
+					seen[k] = struct{}{}
+				}
+			}
+		}
+	}
+
+	if len(seen) == 0 {
+		for _, line := range strings.Split(output, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			key := fields[0]
+			if vercelEnvKeyRe.MatchString(key) {
+				seen[key] = struct{}{}
+			}
+		}
+	}
+
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (v *VercelProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput) ([]string, error) {
+	args := buildListEnvKeysArgs(in)
+	cmdTool := tools.RunCommand{
+		Command: "vercel",
+		Args:    args,
+		Dir:     in.WorkspaceRoot,
+	}
+
+	res, err := cmdTool.Execute(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("vercel env list execution failed: %w", err)
+	}
+	if !res.Success {
+		// Never include raw CLI output in error messages because it may contain secrets.
+		return nil, fmt.Errorf("vercel env list failed: %s", res.Error)
+	}
+	return parseVercelEnvKeys(res.Output), nil
+}
+
+func buildPromoteArgs(d *deploy.Deployment, in deploy.DeployInput) ([]string, error) {
+	var target string
+	if d != nil {
+		target = d.ProviderRef
+		if target == "" {
+			target = d.URL
+		}
+	}
+	if target == "" {
+		return nil, fmt.Errorf("vercel promote: missing deployment URL or ID")
+	}
+	args := []string{"promote", target, "--yes", "--cwd", in.WorkspaceRoot}
+	if in.Token != "" {
+		args = append(args, "--token", in.Token)
+	}
+	return args, nil
+}
+
+func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+	args, err := buildPromoteArgs(d, in)
+	if err != nil {
+		return err
+	}
+
+	cmdTool := tools.RunCommand{
+		Command: "vercel",
+		Args:    args,
+		Dir:     in.WorkspaceRoot,
+	}
+
+	res, err := cmdTool.Execute(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("vercel promote execution failed: %w", err)
+	}
+	if !res.Success {
+		return fmt.Errorf("vercel promote failed: %s\nOutput:\n%s", res.Error, res.Output)
+	}
+	return nil
+}
+
+func buildListPreviewsArgs(in deploy.DeployInput) []string {
+	args := []string{"ls", "--cwd", in.WorkspaceRoot}
+	if in.Token != "" {
+		args = append(args, "--token", in.Token)
+	}
+	return args
+}
+
+func parseVercelPreviews(output string) []*deploy.Deployment {
+	seen := make(map[string]struct{})
+	var previews []*deploy.Deployment
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.Contains(strings.ToLower(line), "preview") {
+			continue
+		}
+		for _, url := range vercelURLRe.FindAllString(line, -1) {
+			if _, ok := seen[url]; ok {
+				continue
+			}
+			seen[url] = struct{}{}
+			previews = append(previews, &deploy.Deployment{
+				Provider:    "vercel",
+				Environment: "preview",
+				URL:         url,
+				ProviderRef: url,
+			})
+		}
+	}
+	return previews
+}
+
+func (v *VercelProvider) ListPreviews(ctx context.Context, in deploy.DeployInput) ([]*deploy.Deployment, error) {
+	args := buildListPreviewsArgs(in)
+	cmdTool := tools.RunCommand{
+		Command: "vercel",
+		Args:    args,
+		Dir:     in.WorkspaceRoot,
+	}
+
+	res, err := cmdTool.Execute(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("vercel ls execution failed: %w", err)
+	}
+	if !res.Success {
+		return nil, fmt.Errorf("vercel ls failed: %s\nOutput:\n%s", res.Error, res.Output)
+	}
+	return parseVercelPreviews(res.Output), nil
 }
 
 // parseVercelURL extracts the deployment URL from the stdout of the vercel CLI.

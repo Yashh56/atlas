@@ -19,9 +19,10 @@ import (
 type SecretStatus string
 
 const (
-	StatusFoundLocal SecretStatus = "found_local"
-	StatusConfigured SecretStatus = "configured"
-	StatusMissing    SecretStatus = "missing"
+	StatusFoundLocal  SecretStatus = "found_local"
+	StatusFoundRemote SecretStatus = "found_remote"
+	StatusConfigured  SecretStatus = "configured"
+	StatusMissing     SecretStatus = "missing"
 )
 
 type SecretItem struct {
@@ -150,6 +151,13 @@ var templateFileNames = []string{
 // evaluating whether each is present locally or in provider configuration.
 // No secret values are ever accessed, printed, or saved.
 func AuditWorkspace(root string, provider string, providerEnvKeys []string) (*SecretAuditReport, error) {
+	return AuditWorkspaceForEnv(root, "", provider, providerEnvKeys)
+}
+
+// AuditWorkspaceForEnv scans the workspace for required environment variables using
+// environment-specific local .env files when env is "preview" or "production".
+// No secret values are ever accessed, printed, or saved.
+func AuditWorkspaceForEnv(root string, env string, provider string, providerEnvKeys []string) (*SecretAuditReport, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		absRoot = filepath.Clean(root)
@@ -242,12 +250,7 @@ func AuditWorkspace(root string, provider string, providerEnvKeys []string) (*Se
 
 	// 3. Collect configured keys from .env files without reading values
 	envKeys := make(map[string]bool)
-	localEnvFiles := []string{
-		".env",
-		".env.local",
-		".env.production",
-		".env.production.local",
-	}
+	localEnvFiles := localEnvFilesForEnv(env)
 	for _, f := range localEnvFiles {
 		if kMap, err := parseEnvFileKeys(filepath.Join(absRoot, f)); err == nil {
 			for k := range kMap {
@@ -304,6 +307,47 @@ func AuditWorkspace(root string, provider string, providerEnvKeys []string) (*Se
 	})
 
 	return report, nil
+}
+
+func localEnvFilesForEnv(env string) []string {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "preview":
+		return []string{".env", ".env.local", ".env.preview", ".env.preview.local"}
+	case "production":
+		return []string{".env", ".env.local", ".env.production", ".env.production.local"}
+	default:
+		return []string{".env", ".env.local", ".env.production", ".env.production.local"}
+	}
+}
+
+// MergeRemoteEnvKeys marks matching missing keys in report as StatusFoundRemote
+// and recomputes FoundCount and MissingCount. Values are never stored.
+func MergeRemoteEnvKeys(report *SecretAuditReport, remoteKeys []string) {
+	if report == nil {
+		return
+	}
+	remoteSet := make(map[string]bool, len(remoteKeys))
+	for _, k := range remoteKeys {
+		trimmed := strings.TrimSpace(k)
+		if trimmed != "" {
+			remoteSet[trimmed] = true
+		}
+	}
+
+	found := 0
+	missing := 0
+	for i := range report.Secrets {
+		if report.Secrets[i].Status == StatusMissing && remoteSet[report.Secrets[i].Key] {
+			report.Secrets[i].Status = StatusFoundRemote
+		}
+		if report.Secrets[i].Status == StatusMissing {
+			missing++
+		} else {
+			found++
+		}
+	}
+	report.FoundCount = found
+	report.MissingCount = missing
 }
 
 func addKeySource(m map[string][]string, key, source string) {
