@@ -28,6 +28,7 @@ import (
 // RollbackOptions configures a standalone rollback invocation.
 type RollbackOptions struct {
 	Provider      string
+	To            string
 	Yes           bool
 	IsInteractive bool
 	JSONMode      bool
@@ -84,35 +85,62 @@ func Rollback(ctx context.Context, workspacePath string, opts RollbackOptions) (
 	}
 
 	atlasDir := filepath.Join(ws.Root, ".atlas")
-	records, err := ListLastHealthy(atlasDir)
-	if err != nil {
-		return summary, fmt.Errorf("loading last healthy deployments: %w", err)
-	}
-	if len(records) == 0 {
-		return summary, errors.New("no healthy deployments recorded for this workspace")
-	}
 
 	var providerName string
-	if opts.Provider != "" {
-		providerName = strings.ToLower(strings.TrimSpace(opts.Provider))
-	} else if len(records) == 1 {
-		for k := range records {
-			providerName = k
+	var target *deploy.Deployment
+	if strings.TrimSpace(opts.To) != "" {
+		entries, err := LoadHistory(atlasDir)
+		if err != nil {
+			return summary, fmt.Errorf("loading deployment history: %w", err)
+		}
+		entry, err := FindHistoryEntry(entries, opts.To)
+		if err != nil {
+			return summary, err
+		}
+		if opts.Provider != "" && !strings.EqualFold(opts.Provider, entry.Provider) {
+			return summary, fmt.Errorf("deployment %q belongs to provider %q, not %q", opts.To, entry.Provider, opts.Provider)
+		}
+		providerName = strings.ToLower(strings.TrimSpace(entry.Provider))
+		target = &deploy.Deployment{
+			URL:         entry.URL,
+			Provider:    providerName,
+			ProviderRef: entry.ProviderRef,
+			SiteID:      entry.SiteID,
+			ServiceID:   entry.ServiceID,
+			ProjectID:   entry.ProjectID,
+			Environment: entry.Environment,
+			DeployedAt:  entry.DeployedAt,
 		}
 	} else {
-		providers := make([]string, 0, len(records))
-		for k := range records {
-			providers = append(providers, k)
+		records, err := ListLastHealthy(atlasDir)
+		if err != nil {
+			return summary, fmt.Errorf("loading last healthy deployments: %w", err)
 		}
-		sort.Strings(providers)
-		return summary, fmt.Errorf("multiple providers have recorded healthy deployments (%s); please specify --provider", strings.Join(providers, ", "))
+		if len(records) == 0 {
+			return summary, errors.New("no healthy deployments recorded for this workspace")
+		}
+
+		if opts.Provider != "" {
+			providerName = strings.ToLower(strings.TrimSpace(opts.Provider))
+		} else if len(records) == 1 {
+			for k := range records {
+				providerName = k
+			}
+		} else {
+			providers := make([]string, 0, len(records))
+			for k := range records {
+				providers = append(providers, k)
+			}
+			sort.Strings(providers)
+			return summary, fmt.Errorf("multiple providers have recorded healthy deployments (%s); please specify --provider", strings.Join(providers, ", "))
+		}
+
+		target = records[providerName]
+		if target == nil {
+			return summary, fmt.Errorf("no healthy deployment recorded for provider %q", providerName)
+		}
 	}
 	summary.Provider = providerName
-
-	target := records[providerName]
-	if target == nil {
-		return summary, fmt.Errorf("no healthy deployment recorded for provider %q", providerName)
-	}
 
 	summary.DeploymentURL = target.URL
 	summary.ProviderRef = target.ProviderRef

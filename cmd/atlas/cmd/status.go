@@ -81,10 +81,21 @@ func healthStatus(d *orchestrator.DeploymentState) string {
 
 func timeSince(t time.Time) string {
 	d := time.Since(t)
-	if d < time.Minute {
-		return "just now"
+	if d < 0 {
+		d = 0
 	}
-	return fmt.Sprintf("%d mins ago", int(d.Minutes()))
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	default:
+		return t.Local().Format("Jan 2, 2006 15:04")
+	}
 }
 
 func runStatus(_ *cobra.Command, args []string) error {

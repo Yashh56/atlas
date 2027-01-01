@@ -1487,6 +1487,26 @@ func executeDeploy(
 	}
 	healthErr := runHealthCheck(ctx, provider, deployRes, opts.HealthCheck)
 
+	commitSHA := ""
+	if proj, pErr := LoadProject(sessDir); pErr == nil && proj != nil && proj.Git.CommitSHA != nil {
+		commitSHA = *proj.Git.CommitSHA
+	}
+	if histErr := AppendHistory(filepath.Join(ws.Root, ".atlas"), HistoryEntry{
+		SessionID:   filepath.Base(sessDir),
+		Provider:    providerName,
+		Environment: dep.Environment,
+		CommitSHA:   commitSHA,
+		URL:         deployRes.URL,
+		ProviderRef: deployRes.ProviderRef,
+		SiteID:      deployRes.SiteID,
+		ServiceID:   deployRes.ServiceID,
+		ProjectID:   deployRes.ProjectID,
+		Healthy:     healthErr == nil,
+		DeployedAt:  deployRes.DeployedAt,
+	}); histErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to persist deployment history: %v\n", histErr)
+	}
+
 	if healthErr == nil {
 		if !opts.JSONMode {
 			fmt.Printf("%s Health check passed!\n", styleCheck)

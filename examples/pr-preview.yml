@@ -1,0 +1,131 @@
+name: PR Preview Deploy
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  preview-deploy:
+    name: Deploy PR Preview
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install Atlas & Vercel CLI
+        run: |
+          curl -fsSL https://atlas.yashh56.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # Replace with netlify-cli or @railway/cli if using another provider.
+          npm install -g vercel
+
+      - name: Restore preview state
+        uses: actions/cache@v4
+        with:
+          path: .atlas/last_preview.json
+          key: atlas-preview-${{ github.event.pull_request.number }}-${{ github.run_id }}
+          restore-keys: |
+            atlas-preview-${{ github.event.pull_request.number }}-
+
+      - name: Deploy preview with Atlas
+        id: deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          atlas . --preview --model none --provider vercel --yes --json > summary.json
+          cat summary.json
+          PREVIEW_URL=$(jq -r '.deployment_url // empty' summary.json)
+          echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Comment preview URL on PR
+        if: steps.deploy.outputs.url != ''
+        uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.deploy.outputs.url }}
+        with:
+          script: |
+            const marker = '<!-- atlas-preview-comment -->';
+            const body = `${marker}\n### Preview Deployment\n\nLive URL: ${process.env.PREVIEW_URL}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  preview-cleanup:
+    name: Delete PR Preview
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Restore preview state
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .atlas/last_preview.json
+          key: atlas-preview-${{ github.event.pull_request.number }}-
+          restore-keys: |
+            atlas-preview-${{ github.event.pull_request.number }}-
+
+      - name: Install Atlas & Vercel CLI
+        if: hashFiles('.atlas/last_preview.json') != ''
+        run: |
+          curl -fsSL https://atlas.yashh56.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          npm install -g vercel
+
+      - name: Delete preview with Atlas
+        if: hashFiles('.atlas/last_preview.json') != ''
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: atlas preview delete . --provider vercel --yes --json
+
+      - name: Update PR comment
+        if: hashFiles('.atlas/last_preview.json') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- atlas-preview-comment -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: `${marker}\n### Preview Deployment\n\nPreview deployment deleted when PR closed.`,
+              });
+            }

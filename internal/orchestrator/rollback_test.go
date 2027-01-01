@@ -317,3 +317,78 @@ func TestRenderProvider_Rollback_FallbackToWorkspaceProjectJSON(t *testing.T) {
 		t.Errorf("expected trigger path /v1/services/srv_fallback_456/deploys, got %q", triggeredPath)
 	}
 }
+
+func TestRollback_WithTo_TargetsOlderEntryAndChecksProvider(t *testing.T) {
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+
+	olderTime := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	newerTime := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+
+	if err := AppendHistory(atlasDir, HistoryEntry{
+		ID:          "dep_old11111",
+		Provider:    "vercel",
+		Environment: "production",
+		CommitSHA:   "1111aaaabbbb",
+		URL:         "https://old.vercel.app",
+		ProviderRef: "dpl_old",
+		Healthy:     true,
+		DeployedAt:  olderTime,
+	}); err != nil {
+		t.Fatalf("AppendHistory older: %v", err)
+	}
+	if err := AppendHistory(atlasDir, HistoryEntry{
+		ID:          "dep_new22222",
+		Provider:    "vercel",
+		Environment: "production",
+		CommitSHA:   "2222ccccdddd",
+		URL:         "https://new.vercel.app",
+		ProviderRef: "dpl_new",
+		Healthy:     false,
+		DeployedAt:  newerTime,
+	}); err != nil {
+		t.Fatalf("AppendHistory newer: %v", err)
+	}
+
+	fp := &fakeRollbackProvider{name: "vercel"}
+	reg := deploy.NewRegistry()
+	reg.Register(fp)
+
+	var out bytes.Buffer
+	// Reject mismatched provider.
+	_, err := Rollback(context.Background(), wsRoot, RollbackOptions{
+		Provider: "netlify",
+		To:       "dep_old11111",
+		Yes:      true,
+		Output:   &out,
+		Registry: reg,
+	})
+	if err == nil || !strings.Contains(err.Error(), "belongs to provider") {
+		t.Fatalf("expected provider mismatch error, got: %v", err)
+	}
+	if fp.rollbackCalled {
+		t.Fatal("provider.Rollback must not be called on provider mismatch")
+	}
+
+	// Succeed when provider is derived from history entry.
+	out.Reset()
+	summary, err := Rollback(context.Background(), wsRoot, RollbackOptions{
+		To:       "dep_old11111",
+		Yes:      true,
+		JSONMode: true,
+		Output:   &out,
+		Registry: reg,
+	})
+	if err != nil {
+		t.Fatalf("Rollback --to failed: %v", err)
+	}
+	if !fp.rollbackCalled || !fp.healthCalled {
+		t.Fatalf("expected Rollback and HealthCheck to be called, got rollback=%v health=%v", fp.rollbackCalled, fp.healthCalled)
+	}
+	if fp.lastTarget == nil || fp.lastTarget.ProviderRef != "dpl_old" || fp.lastTarget.URL != "https://old.vercel.app" {
+		t.Fatalf("unexpected rollback target: %+v", fp.lastTarget)
+	}
+	if !summary.Success || summary.Provider != "vercel" || summary.ProviderRef != "dpl_old" {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+}

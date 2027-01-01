@@ -17,6 +17,7 @@ import (
 
 var (
 	rollbackProviderFlag      string
+	rollbackToFlag            string
 	rollbackDirFlag           string
 	rollbackWorkspaceFlag     string
 	rollbackYesFlag           bool
@@ -35,6 +36,7 @@ var rollbackCmd = &cobra.Command{
 
 func init() {
 	rollbackCmd.Flags().StringVar(&rollbackProviderFlag, "provider", "", "deployment provider (vercel, render, netlify, railway)")
+	rollbackCmd.Flags().StringVar(&rollbackToFlag, "to", "", "target deployment ID, provider ref, or commit SHA prefix from atlas history")
 	rollbackCmd.Flags().StringVar(&rollbackDirFlag, "dir", "", "target subdirectory within a monorepo (e.g. apps/web)")
 	rollbackCmd.Flags().StringVar(&rollbackWorkspaceFlag, "workspace", "", "target package name within a monorepo (e.g. web or @myorg/web)")
 	rollbackCmd.Flags().BoolVarP(&rollbackYesFlag, "yes", "y", false, "confirm rollback without prompting")
@@ -87,7 +89,7 @@ func runRollback(cmd *cobra.Command, args []string) error {
 	healthTimeout := rollbackHealthTimeoutFlag
 
 	if projectCfg != nil {
-		if !cmd.Flags().Changed("provider") && projectCfg.Provider != "" {
+		if !cmd.Flags().Changed("provider") && strings.TrimSpace(rollbackToFlag) == "" && projectCfg.Provider != "" {
 			provider = projectCfg.Provider
 		}
 		if !cmd.Flags().Changed("health-path") && projectCfg.HealthCheck.Path != "" {
@@ -130,6 +132,7 @@ func runRollback(cmd *cobra.Command, args []string) error {
 
 	opts := orchestrator.RollbackOptions{
 		Provider:      provider,
+		To:            rollbackToFlag,
 		Yes:           rollbackYesFlag,
 		IsInteractive: isInteractive,
 		JSONMode:      jsonFlag,

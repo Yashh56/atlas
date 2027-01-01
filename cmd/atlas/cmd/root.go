@@ -142,6 +142,7 @@ func init() {
 	rootCmd.AddCommand(auditCmd)
 	rootCmd.AddCommand(rollbackCmd)
 	rootCmd.AddCommand(previewCmd)
+	rootCmd.AddCommand(historyCmd)
 
 	if vf := rootCmd.Flags().Lookup("version"); vf != nil {
 		vf.Shorthand = "v"

@@ -497,9 +497,38 @@ $ atlas preview rm . --provider netlify --yes --json
 
 ---
 
+## `atlas history`
+
+List recorded deployments for a workspace from `.atlas/history.json`, newest first.
+
+```bash
+atlas history [path] [flags]
+```
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `--provider <name>` | Filter by deployment provider (`vercel`, `render`, `netlify`, `railway`) |
+| `--env <env>` | Filter by environment (`preview` or `production`) |
+| `--limit <n>` | Maximum number of deployments to display (default: `20`) |
+| `--dir <path>` | Target subdirectory within a monorepo |
+| `--workspace <name>` | Target package name within a monorepo |
+| `--json` | Emit machine-readable JSON array of `HistoryEntry` objects |
+
+```bash
+# List recent deployments
+$ atlas history ./apps/web
+
+# Filter production deployments as JSON
+$ atlas history . --env production --limit 10 --json
+```
+
+---
+
 ## `atlas rollback`
 
-Roll back a live deployment to the last healthy deployment recorded in `.atlas/last_healthy.json`, and verify health afterward.
+Roll back a live deployment to the last healthy deployment recorded in `.atlas/last_healthy.json`, or to a specific deployment from `atlas history` via `--to`, and verify health afterward.
 
 ```bash
 atlas rollback [path] [flags]
@@ -509,7 +538,8 @@ atlas rollback [path] [flags]
 
 | Flag | Description |
 |------|-------------|
-| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `render`, `railway`). If omitted, `provider` from `atlas.yaml` takes precedence and requires a matching record in `.atlas/last_healthy.json`; single-record fallback from `.atlas/last_healthy.json` applies only when no provider is configured |
+| `--provider <name>` | Target deployment provider (`vercel`, `netlify`, `render`, `railway`). If omitted, `provider` from `atlas.yaml` takes precedence and requires a matching record in `.atlas/last_healthy.json`; single-record fallback from `.atlas/last_healthy.json` applies only when no provider is configured (when `--to` is set, the provider is derived from the matched history entry unless `--provider` is explicitly passed) |
+| `--to <id>` | Roll back to a specific deployment ID, provider ref, or unique commit SHA prefix from `atlas history` |
 | `--dir <path>` | Target subdirectory within a monorepo |
 | `--workspace <name>` | Target package name within a monorepo |
 | `--yes`, `-y` | Confirm rollback non-interactively (required when running in CI or with `--json`) |
@@ -524,6 +554,9 @@ $ atlas rollback ./apps/web --provider vercel
 
 # Non-interactive CI rollback
 $ atlas rollback . --provider railway --yes --json
+
+# Roll back to a specific deployment from history
+$ atlas rollback . --to dep_a1b2c3d4 --yes
 ```
 
 ---
