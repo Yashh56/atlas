@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -280,7 +281,7 @@ func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in d
 		Dir:     in.WorkspaceRoot,
 	}
 
-	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Minute+15*time.Second)
 	defer cancel()
 
 	res, err := cmdTool.Execute(lookupCtx, nil)
@@ -304,12 +305,35 @@ func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in d
 	}, nil
 }
 
-func buildListPreviewsArgs(in deploy.DeployInput) []string {
-	args := []string{"ls", "--environment", "preview", "--cwd", in.WorkspaceRoot}
+func readLinkedVercelProjectName(workspaceRoot string) (string, error) {
+	projectFile := filepath.Join(workspaceRoot, ".vercel", "project.json")
+	data, err := os.ReadFile(projectFile)
+	if err != nil {
+		return "", fmt.Errorf("vercel project is not linked in %s (missing .vercel/project.json); run 'vercel link --cwd %s' first", workspaceRoot, workspaceRoot)
+	}
+	var cfg struct {
+		ProjectName string `json:"projectName"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return "", fmt.Errorf("failed to parse %s: %w", projectFile, err)
+	}
+	name := strings.TrimSpace(cfg.ProjectName)
+	if name == "" {
+		return "", fmt.Errorf("missing projectName in %s; run 'vercel link --cwd %s' to relink", projectFile, workspaceRoot)
+	}
+	return name, nil
+}
+
+func buildListPreviewsArgs(in deploy.DeployInput) ([]string, error) {
+	projectName, err := readLinkedVercelProjectName(in.WorkspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"ls", projectName, "--environment", "preview", "--cwd", in.WorkspaceRoot}
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}
-	return args
+	return args, nil
 }
 
 func parseVercelPreviews(output string) []*deploy.Deployment {
@@ -346,7 +370,10 @@ func parseVercelPreviews(output string) []*deploy.Deployment {
 }
 
 func (v *VercelProvider) ListPreviews(ctx context.Context, in deploy.DeployInput) ([]*deploy.Deployment, error) {
-	args := buildListPreviewsArgs(in)
+	args, err := buildListPreviewsArgs(in)
+	if err != nil {
+		return nil, err
+	}
 	cmdTool := tools.RunCommand{
 		Command: "vercel",
 		Args:    args,

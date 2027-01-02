@@ -181,11 +181,25 @@ func TestBuildListEnvKeysArgs(t *testing.T) {
 }
 
 func TestBuildListPreviewsArgs(t *testing.T) {
-	got := buildListPreviewsArgs(deploy.DeployInput{
-		WorkspaceRoot: "/tmp/app",
+	unlinkedDir := t.TempDir()
+	if _, err := buildListPreviewsArgs(deploy.DeployInput{WorkspaceRoot: unlinkedDir}); err == nil {
+		t.Fatal("expected error for unlinked workspace without .vercel/project.json, got nil")
+	}
+
+	wsDir := t.TempDir()
+	if err := state.SaveJSON(filepath.Join(wsDir, ".vercel"), "project.json", map[string]any{
+		"projectName": "vite-react",
+	}); err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+	got, err := buildListPreviewsArgs(deploy.DeployInput{
+		WorkspaceRoot: wsDir,
 		Token:         "tok_ls",
 	})
-	want := []string{"ls", "--environment", "preview", "--cwd", "/tmp/app", "--token", "tok_ls"}
+	if err != nil {
+		t.Fatalf("buildListPreviewsArgs error: %v", err)
+	}
+	want := []string{"ls", "vite-react", "--environment", "preview", "--cwd", wsDir, "--token", "tok_ls"}
 	if !slices.Equal(got, want) {
 		t.Errorf("buildListPreviewsArgs = %v, want %v", got, want)
 	}
