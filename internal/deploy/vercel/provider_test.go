@@ -127,6 +127,9 @@ func TestBuildDeletePreviewArgs(t *testing.T) {
 }
 
 func TestBuildListEnvKeysArgs(t *testing.T) {
+	t.Setenv("GITHUB_HEAD_REF", "")
+	t.Setenv("GITHUB_REF_NAME", "")
+
 	previewArgs := buildListEnvKeysArgs(deploy.DeployInput{
 		WorkspaceRoot: "/tmp/app",
 		Environment:   "preview",
