@@ -51,10 +51,7 @@ func (v *VercelProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 		Dir:     in.WorkspaceRoot,
 	}
 
-	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	res, err := cmdTool.Execute(lookupCtx, nil)
+	res, err := cmdTool.Execute(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vercel deploy failed to execute: %w", err)
 	}
@@ -92,10 +89,10 @@ func (v *VercelProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 		Dir:     in.WorkspaceRoot,
 	}
 
-	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	rollbackCtx, cancel := context.WithTimeout(ctx, 3*time.Minute+15*time.Second)
 	defer cancel()
 
-	res, err := cmdTool.Execute(lookupCtx, nil)
+	res, err := cmdTool.Execute(rollbackCtx, nil)
 	if err != nil {
 		return fmt.Errorf("vercel rollback execution failed: %w", err)
 	}
@@ -158,10 +155,8 @@ func vercelEnvTarget(env string) string {
 	return "production"
 }
 
-func buildListEnvKeysArgs(in deploy.DeployInput) []string {
-	target := vercelEnvTarget(in.Environment)
-	args := []string{"env", "list", target}
-	if target == "preview" && in.SessionDir != "" {
+func resolveVercelPreviewBranch(in deploy.DeployInput) string {
+	if in.SessionDir != "" {
 		var proj struct {
 			Git struct {
 				Branch string `json:"branch"`
@@ -170,8 +165,40 @@ func buildListEnvKeysArgs(in deploy.DeployInput) []string {
 		if err := state.LoadJSON(in.SessionDir, "project.json", &proj); err == nil {
 			branch := strings.TrimSpace(proj.Git.Branch)
 			if branch != "" && branch != "HEAD" {
-				args = append(args, branch)
+				return branch
 			}
+		}
+	}
+	for _, envKey := range []string{"GITHUB_HEAD_REF", "GITHUB_REF_NAME"} {
+		branch := strings.TrimSpace(os.Getenv(envKey))
+		if branch != "" && branch != "HEAD" {
+			return branch
+		}
+	}
+	if in.WorkspaceRoot != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cmdTool := tools.RunCommand{
+			Command: "git",
+			Args:    []string{"symbolic-ref", "--short", "-q", "HEAD"},
+			Dir:     in.WorkspaceRoot,
+		}
+		if res, err := cmdTool.Execute(ctx, nil); err == nil && res.Success {
+			branch := strings.TrimSpace(res.Output)
+			if branch != "" && branch != "HEAD" {
+				return branch
+			}
+		}
+	}
+	return ""
+}
+
+func buildListEnvKeysArgs(in deploy.DeployInput) []string {
+	target := vercelEnvTarget(in.Environment)
+	args := []string{"env", "list", target}
+	if target == "preview" {
+		if branch := resolveVercelPreviewBranch(in); branch != "" {
+			args = append(args, branch)
 		}
 	}
 	args = append(args, "--cwd", in.WorkspaceRoot)
@@ -313,15 +340,18 @@ func readLinkedVercelProjectName(workspaceRoot string) (string, error) {
 	}
 	var cfg struct {
 		ProjectName string `json:"projectName"`
+		ProjectID   string `json:"projectId"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return "", fmt.Errorf("failed to parse %s: %w", projectFile, err)
 	}
-	name := strings.TrimSpace(cfg.ProjectName)
-	if name == "" {
-		return "", fmt.Errorf("missing projectName in %s; run 'vercel link --cwd %s' to relink", projectFile, workspaceRoot)
+	if name := strings.TrimSpace(cfg.ProjectName); name != "" {
+		return name, nil
 	}
-	return name, nil
+	if id := strings.TrimSpace(cfg.ProjectID); id != "" {
+		return id, nil
+	}
+	return "", fmt.Errorf("missing projectName/projectId in %s; run 'vercel link --cwd %s' to relink", projectFile, workspaceRoot)
 }
 
 func buildListPreviewsArgs(in deploy.DeployInput) ([]string, error) {

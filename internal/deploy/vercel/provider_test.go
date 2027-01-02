@@ -178,6 +178,30 @@ func TestBuildListEnvKeysArgs(t *testing.T) {
 	if !slices.Equal(headArgs, wantHead) {
 		t.Errorf("preview HEAD args = %v, want %v", headArgs, wantHead)
 	}
+
+	t.Setenv("GITHUB_HEAD_REF", "feat/ci-branch")
+	t.Setenv("GITHUB_REF_NAME", "refs-fallback")
+	ciHeadArgs := buildListEnvKeysArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		SessionDir:    headSessDir,
+		Environment:   "preview",
+	})
+	wantCIHead := []string{"env", "list", "preview", "feat/ci-branch", "--cwd", "/tmp/app"}
+	if !slices.Equal(ciHeadArgs, wantCIHead) {
+		t.Errorf("preview GITHUB_HEAD_REF args = %v, want %v", ciHeadArgs, wantCIHead)
+	}
+
+	t.Setenv("GITHUB_HEAD_REF", "")
+	t.Setenv("GITHUB_REF_NAME", "feat/ref-name")
+	ciRefArgs := buildListEnvKeysArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		SessionDir:    headSessDir,
+		Environment:   "preview",
+	})
+	wantCIRef := []string{"env", "list", "preview", "feat/ref-name", "--cwd", "/tmp/app"}
+	if !slices.Equal(ciRefArgs, wantCIRef) {
+		t.Errorf("preview GITHUB_REF_NAME args = %v, want %v", ciRefArgs, wantCIRef)
+	}
 }
 
 func TestBuildListPreviewsArgs(t *testing.T) {
@@ -202,6 +226,24 @@ func TestBuildListPreviewsArgs(t *testing.T) {
 	want := []string{"ls", "vite-react", "--environment", "preview", "--cwd", wsDir, "--token", "tok_ls"}
 	if !slices.Equal(got, want) {
 		t.Errorf("buildListPreviewsArgs = %v, want %v", got, want)
+	}
+
+	idOnlyDir := t.TempDir()
+	if err := state.SaveJSON(filepath.Join(idOnlyDir, ".vercel"), "project.json", map[string]any{
+		"projectId": "prj_123456",
+	}); err != nil {
+		t.Fatalf("SaveJSON id-only: %v", err)
+	}
+	gotID, err := buildListPreviewsArgs(deploy.DeployInput{
+		WorkspaceRoot: idOnlyDir,
+		Token:         "tok_ls",
+	})
+	if err != nil {
+		t.Fatalf("buildListPreviewsArgs id-only error: %v", err)
+	}
+	wantID := []string{"ls", "prj_123456", "--environment", "preview", "--cwd", idOnlyDir, "--token", "tok_ls"}
+	if !slices.Equal(gotID, wantID) {
+		t.Errorf("buildListPreviewsArgs id-only = %v, want %v", gotID, wantID)
 	}
 }
 

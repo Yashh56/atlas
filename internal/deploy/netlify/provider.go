@@ -102,10 +102,7 @@ func (n *NetlifyProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 			args = append(args, "--dir", outDir)
 		}
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	outStr, err := n.runner().Run(lookupCtx, in.WorkspaceRoot, "netlify", args...)
+	outStr, err := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", args...)
 	if err != nil {
 		return nil, fmt.Errorf("netlify deploy failed: %w (output: %s)", err, outStr)
 	}
