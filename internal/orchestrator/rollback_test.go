@@ -399,3 +399,41 @@ func TestRollback_WithTo_TargetsOlderEntryAndChecksProvider(t *testing.T) {
 		t.Fatalf("expected last_healthy.json updated to rolled-back target dpl_old, got %+v err=%v", lastHealthy, err)
 	}
 }
+
+func TestRollback_WithTo_RejectsPreviewDeployment(t *testing.T) {
+	wsRoot := t.TempDir()
+	atlasDir := filepath.Join(wsRoot, ".atlas")
+
+	if err := AppendHistory(atlasDir, HistoryEntry{
+		ID:          "dep_prev9999",
+		Provider:    "vercel",
+		Environment: "preview",
+		URL:         "https://prev.vercel.app",
+		ProviderRef: "dpl_prev",
+		Healthy:     true,
+		DeployedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("AppendHistory preview: %v", err)
+	}
+
+	fp := &fakeRollbackProvider{name: "vercel"}
+	reg := deploy.NewRegistry()
+	reg.Register(fp)
+
+	var out bytes.Buffer
+	_, err := Rollback(context.Background(), wsRoot, RollbackOptions{
+		To:       "dep_prev9999",
+		Yes:      true,
+		Output:   &out,
+		Registry: reg,
+	})
+	if err == nil {
+		t.Fatal("expected error when rolling back to a preview deployment, got nil")
+	}
+	if !strings.Contains(err.Error(), "atlas promote dep_prev9999") {
+		t.Fatalf("expected error directing user to atlas promote, got: %v", err)
+	}
+	if fp.rollbackCalled {
+		t.Fatal("provider.Rollback must not be called for a preview deployment")
+	}
+}

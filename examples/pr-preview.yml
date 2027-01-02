@@ -43,9 +43,9 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: |
-          atlas . --action deploy --preview --model none --provider vercel --yes --json > summary.json
-          cat summary.json
-          PREVIEW_URL=$(jq -r '.deployment_url // empty' summary.json)
+          atlas . --action deploy --preview --model none --provider vercel --yes --json > "$RUNNER_TEMP/summary.json"
+          cat "$RUNNER_TEMP/summary.json"
+          PREVIEW_URL=$(jq -r '.deployment_url // empty' "$RUNNER_TEMP/summary.json")
           echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
 
       - name: Persist preview state in PR comment
@@ -57,13 +57,8 @@ jobs:
           script: |
             const fs = require('fs');
             const marker = '<!-- atlas-preview-comment -->';
-            const stateData = JSON.parse(fs.readFileSync('.atlas/last_preview.json', 'utf8'));
-            const stateB64 = Buffer.from(JSON.stringify(stateData)).toString('base64');
-            const stateMarker = `<!-- atlas-preview-state:${stateB64} -->`;
-            const urlText = process.env.PREVIEW_URL
-              ? `Live URL: ${process.env.PREVIEW_URL}`
-              : 'Preview deployment created (see workflow logs for health check status).';
-            const body = `${marker}\n${stateMarker}\n### Preview Deployment\n\n${urlText}`;
+            const statesRe = /<!-- atlas-preview-states:([A-Za-z0-9+/=]+) -->/;
+            const newState = JSON.parse(fs.readFileSync('.atlas/last_preview.json', 'utf8'));
 
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
@@ -71,7 +66,33 @@ jobs:
               issue_number: context.issue.number,
               per_page: 100,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            const existing = comments.find(
+              c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker)
+            );
+
+            let states = [];
+            if (existing) {
+              const match = existing.body.match(statesRe);
+              if (match) {
+                try {
+                  const parsed = JSON.parse(Buffer.from(match[1], 'base64').toString('utf8'));
+                  if (Array.isArray(parsed)) states = parsed;
+                } catch {}
+              }
+            }
+
+            const newRef = newState.vercel?.ProviderRef || newState.vercel?.URL || '';
+            if (!states.some(s => (s.vercel?.ProviderRef || s.vercel?.URL || '') === newRef)) {
+              states.push(newState);
+            }
+
+            const stateB64 = Buffer.from(JSON.stringify(states)).toString('base64');
+            const stateMarker = `<!-- atlas-preview-states:${stateB64} -->`;
+            const urlText = process.env.PREVIEW_URL
+              ? `Live URL: ${process.env.PREVIEW_URL}`
+              : 'Preview deployment created (see workflow logs for health check status).';
+            const body = `${marker}\n${stateMarker}\n### Preview Deployment\n\n${urlText}`;
+
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
@@ -99,34 +120,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Restore preview state from PR comment
+      - name: Restore preview states from PR comment
         id: restore
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const marker = '<!-- atlas-preview-comment -->';
-            const stateRe = /<!-- atlas-preview-state:([A-Za-z0-9+/=]+) -->/;
+            const statesRe = /<!-- atlas-preview-states:([A-Za-z0-9+/=]+) -->/;
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
               per_page: 100,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            const existing = comments.find(
+              c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker)
+            );
             if (!existing) {
               core.setOutput('found', 'false');
               return;
             }
             core.setOutput('comment_id', String(existing.id));
-            const match = existing.body.match(stateRe);
+            const match = existing.body.match(statesRe);
             if (!match) {
               core.setOutput('found', 'false');
               return;
             }
-            fs.mkdirSync('.atlas', { recursive: true });
-            const decoded = Buffer.from(match[1], 'base64').toString('utf8');
-            fs.writeFileSync('.atlas/last_preview.json', decoded, 'utf8');
+            const states = JSON.parse(Buffer.from(match[1], 'base64').toString('utf8'));
+            if (!Array.isArray(states) || states.length === 0) {
+              core.setOutput('found', 'false');
+              return;
+            }
+            fs.writeFileSync(
+              `${process.env.RUNNER_TEMP}/preview_states.json`,
+              JSON.stringify(states),
+              'utf8'
+            );
             core.setOutput('found', 'true');
 
       - name: Install Atlas & Vercel CLI
@@ -136,14 +166,20 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g vercel
 
-      - name: Delete preview with Atlas
+      - name: Delete all previews recorded for this PR
         id: delete
         if: steps.restore.outputs.found == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-        run: atlas preview delete . --provider vercel --yes --json
+        run: |
+          mkdir -p .atlas
+          COUNT=$(jq 'length' "$RUNNER_TEMP/preview_states.json")
+          for i in $(seq 0 $((COUNT - 1))); do
+            jq ".[$i]" "$RUNNER_TEMP/preview_states.json" > .atlas/last_preview.json
+            atlas preview delete . --provider vercel --yes --json
+          done
 
       - name: Update PR comment after successful deletion
         if: steps.delete.outcome == 'success' && steps.restore.outputs.comment_id != ''
@@ -157,5 +193,5 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               comment_id: Number(process.env.COMMENT_ID),
-              body: `${marker}\n### Preview Deployment\n\nPreview deployment deleted when PR closed.`,
+              body: `${marker}\n### Preview Deployment\n\nAll preview deployments deleted when PR closed.`,
             });

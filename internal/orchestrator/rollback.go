@@ -97,6 +97,9 @@ func Rollback(ctx context.Context, workspacePath string, opts RollbackOptions) (
 		if err != nil {
 			return summary, err
 		}
+		if strings.EqualFold(entry.Environment, "preview") {
+			return summary, fmt.Errorf("deployment %q is a preview deployment; use 'atlas promote %s' instead of rollback", opts.To, entry.ID)
+		}
 		if opts.Provider != "" && !strings.EqualFold(opts.Provider, entry.Provider) {
 			return summary, fmt.Errorf("deployment %q belongs to provider %q, not %q", opts.To, entry.Provider, opts.Provider)
 		}

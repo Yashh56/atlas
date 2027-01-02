@@ -461,7 +461,7 @@ func TestNetlifyProvider_Promote(t *testing.T) {
 			gotAuth = req.Header.Get("Authorization")
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"ssl_url":"https://prod.netlify.app","url":"http://prod.netlify.app"}`)),
 				Header:     make(http.Header),
 			}, nil
 		})
@@ -480,7 +480,7 @@ func TestNetlifyProvider_Promote(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Promote failed: %v", err)
 		}
-		if promoted == nil || promoted.Environment != "production" || promoted.ProviderRef != "dep-999" || promoted.SiteID != "site-123" || promoted.URL != "https://preview.netlify.app" {
+		if promoted == nil || promoted.Environment != "production" || promoted.ProviderRef != "dep-999" || promoted.SiteID != "site-123" || promoted.URL != "https://prod.netlify.app" {
 			t.Fatalf("unexpected promoted deployment: %+v", promoted)
 		}
 		if gotMethod != http.MethodPost {
@@ -621,6 +621,70 @@ func TestNetlifyProvider_ListPreviews(t *testing.T) {
 			t.Fatalf("expected 2 previews across 2 pages, got %d: %+v", len(previews), previews)
 		}
 		if previews[0].ProviderRef != "dep-p1-99" || previews[1].ProviderRef != "dep-p2-0" {
+			t.Errorf("unexpected preview refs: %s, %s", previews[0].ProviderRef, previews[1].ProviderRef)
+		}
+	})
+
+	t.Run("paginates CLI listSiteDeploys across multiple pages", func(t *testing.T) {
+		sessDir := t.TempDir()
+		wsDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-cli-123",
+		})
+
+		page1 := make([]netlifyDeployItem, 100)
+		for i := range page1 {
+			ctx := "production"
+			if i == 0 {
+				ctx = "deploy-preview"
+			}
+			page1[i] = netlifyDeployItem{
+				ID:           fmt.Sprintf("dep-cli-p1-%d", i),
+				Context:      ctx,
+				DeploySSLURL: fmt.Sprintf("https://cli-p1-%d.netlify.app", i),
+			}
+		}
+		page2 := []netlifyDeployItem{
+			{ID: "dep-cli-p2-0", Context: "deploy-preview", DeploySSLURL: "https://cli-p2-0.netlify.app"},
+		}
+		page1Bytes, _ := json.Marshal(page1)
+		page2Bytes, _ := json.Marshal(page2)
+
+		var payloads []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				if len(args) != 4 || args[0] != "api" || args[1] != "listSiteDeploys" || args[2] != "--data" {
+					t.Errorf("unexpected CLI args: %v", args)
+				}
+				payloads = append(payloads, args[3])
+				if len(payloads) == 1 {
+					return string(page1Bytes), nil
+				}
+				return string(page2Bytes), nil
+			},
+		}
+
+		p := &NetlifyProvider{Runner: runner}
+		previews, err := p.ListPreviews(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsDir,
+			SessionDir:    sessDir,
+		})
+		if err != nil {
+			t.Fatalf("ListPreviews CLI failed: %v", err)
+		}
+		if len(payloads) != 2 {
+			t.Fatalf("expected 2 CLI pages requested, got %d: %v", len(payloads), payloads)
+		}
+		if payloads[0] != `{"site_id":"site-cli-123","page":1,"per_page":100}` {
+			t.Errorf("unexpected page 1 payload: %s", payloads[0])
+		}
+		if payloads[1] != `{"site_id":"site-cli-123","page":2,"per_page":100}` {
+			t.Errorf("unexpected page 2 payload: %s", payloads[1])
+		}
+		if len(previews) != 2 {
+			t.Fatalf("expected 2 previews across 2 CLI pages, got %d: %+v", len(previews), previews)
+		}
+		if previews[0].ProviderRef != "dep-cli-p1-0" || previews[1].ProviderRef != "dep-cli-p2-0" {
 			t.Errorf("unexpected preview refs: %s, %s", previews[0].ProviderRef, previews[1].ProviderRef)
 		}
 	})

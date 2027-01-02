@@ -102,7 +102,10 @@ func (n *NetlifyProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*d
 			args = append(args, "--dir", outDir)
 		}
 	}
-	outStr, err := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", args...)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	outStr, err := n.runner().Run(lookupCtx, in.WorkspaceRoot, "netlify", args...)
 	if err != nil {
 		return nil, fmt.Errorf("netlify deploy failed: %w (output: %s)", err, outStr)
 	}
@@ -166,17 +169,35 @@ func resolveSiteID(in deploy.DeployInput) (string, error) {
 	return siteID, nil
 }
 
-func (n *NetlifyProvider) restoreSiteDeploy(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput, opName string) error {
+func extractNetlifyDeployURL(raw, fallback string) string {
+	if jsonStr, err := extractJSONObject(raw); err == nil {
+		var restored struct {
+			SSLURL string `json:"ssl_url"`
+			URL    string `json:"url"`
+		}
+		if err := json.Unmarshal([]byte(jsonStr), &restored); err == nil {
+			if restored.SSLURL != "" {
+				return restored.SSLURL
+			}
+			if restored.URL != "" {
+				return restored.URL
+			}
+		}
+	}
+	return fallback
+}
+
+func (n *NetlifyProvider) restoreSiteDeploy(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput, opName string) (string, error) {
 	if d == nil || d.ProviderRef == "" {
-		return fmt.Errorf("netlify %s: no deploy_id (ProviderRef) found in deployment", opName)
+		return "", fmt.Errorf("netlify %s: no deploy_id (ProviderRef) found in deployment", opName)
 	}
 
 	siteID, err := resolveSiteID(in)
 	if err != nil {
-		return fmt.Errorf("netlify %s: %w", opName, err)
+		return "", fmt.Errorf("netlify %s: %w", opName, err)
 	}
 	if d.SiteID != "" && d.SiteID != siteID {
-		return fmt.Errorf("netlify %s: deployment site %q does not match resolved site %q", opName, d.SiteID, siteID)
+		return "", fmt.Errorf("netlify %s: deployment site %q does not match resolved site %q", opName, d.SiteID, siteID)
 	}
 
 	token := in.Token
@@ -184,43 +205,45 @@ func (n *NetlifyProvider) restoreSiteDeploy(ctx context.Context, d *deploy.Deplo
 		payload := fmt.Sprintf(`{"site_id":%q,"deploy_id":%q}`, siteID, d.ProviderRef)
 		outStr, err := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", "api", "restoreSiteDeploy", "--data", payload)
 		if err != nil {
-			return fmt.Errorf("netlify %s: cli restoreSiteDeploy failed: %w (output: %s)", opName, err, outStr)
+			return "", fmt.Errorf("netlify %s: cli restoreSiteDeploy failed: %w (output: %s)", opName, err, outStr)
 		}
-		return nil
+		return extractNetlifyDeployURL(outStr, d.URL), nil
 	}
 
 	url := fmt.Sprintf("https://api.netlify.com/api/v1/sites/%s/deploys/%s/restore", siteID, d.ProviderRef)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
-		return fmt.Errorf("netlify %s: failed to create request: %w", opName, err)
+		return "", fmt.Errorf("netlify %s: failed to create request: %w", opName, err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("netlify %s: request failed: %w", opName, err)
+		return "", fmt.Errorf("netlify %s: request failed: %w", opName, err)
 	}
 	defer resp.Body.Close()
 
+	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("netlify %s: api returned status %d: %s", opName, resp.StatusCode, string(body))
+		return "", fmt.Errorf("netlify %s: api returned status %d: %s", opName, resp.StatusCode, string(body))
 	}
 
-	return nil
+	return extractNetlifyDeployURL(string(body), d.URL), nil
 }
 
 func (n *NetlifyProvider) Rollback(ctx context.Context, to *deploy.Deployment, in deploy.DeployInput) error {
-	return n.restoreSiteDeploy(ctx, to, in, "rollback")
+	_, err := n.restoreSiteDeploy(ctx, to, in, "rollback")
+	return err
 }
 
 func (n *NetlifyProvider) Promote(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) (*deploy.Deployment, error) {
-	if err := n.restoreSiteDeploy(ctx, d, in, "promote"); err != nil {
+	prodURL, err := n.restoreSiteDeploy(ctx, d, in, "promote")
+	if err != nil {
 		return nil, err
 	}
 	return &deploy.Deployment{
-		URL:         d.URL,
+		URL:         prodURL,
 		Provider:    "netlify",
 		ProviderRef: d.ProviderRef,
 		SiteID:      d.SiteID,
@@ -247,7 +270,10 @@ func (n *NetlifyProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput
 		args = append(args, "--auth", in.Token)
 	}
 
-	outStr, err := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", args...)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	outStr, err := n.runner().Run(lookupCtx, in.WorkspaceRoot, "netlify", args...)
 	if err != nil {
 		// Never include raw CLI output in error messages because it may contain secret values.
 		return nil, fmt.Errorf("netlify env:list failed: %w", err)
@@ -325,24 +351,30 @@ func (n *NetlifyProvider) ListPreviews(ctx context.Context, in deploy.DeployInpu
 		return nil, fmt.Errorf("netlify list previews: %w", err)
 	}
 
-	if in.Token == "" {
-		payload := fmt.Sprintf(`{"site_id":%q}`, siteID)
-		outStr, runErr := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", "api", "listSiteDeploys", "--data", payload)
-		if runErr != nil {
-			return nil, fmt.Errorf("netlify list previews: cli listSiteDeploys failed: %w (output: %s)", runErr, outStr)
-		}
-		items, parseErr := parseNetlifyDeployItems(outStr)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		return filterNetlifyPreviews(items, siteID), nil
-	}
-
 	const (
 		perPage  = 100
 		maxPages = 10
 	)
 	var allItems []netlifyDeployItem
+	if in.Token == "" {
+		for page := 1; page <= maxPages; page++ {
+			payload := fmt.Sprintf(`{"site_id":%q,"page":%d,"per_page":%d}`, siteID, page, perPage)
+			outStr, runErr := n.runner().Run(ctx, in.WorkspaceRoot, "netlify", "api", "listSiteDeploys", "--data", payload)
+			if runErr != nil {
+				return nil, fmt.Errorf("netlify list previews: cli listSiteDeploys failed: %w (output: %s)", runErr, outStr)
+			}
+			pageItems, parseErr := parseNetlifyDeployItems(outStr)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			allItems = append(allItems, pageItems...)
+			if len(pageItems) < perPage {
+				break
+			}
+		}
+		return filterNetlifyPreviews(allItems, siteID), nil
+	}
+
 	for page := 1; page <= maxPages; page++ {
 		url := fmt.Sprintf("https://api.netlify.com/api/v1/sites/%s/deploys?per_page=%d&page=%d", siteID, perPage, page)
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

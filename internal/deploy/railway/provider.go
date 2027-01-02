@@ -434,7 +434,10 @@ func (p *RailwayProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput
 		defer os.Unsetenv("RAILWAY_TOKEN")
 	}
 
-	outStr, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", args...)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	outStr, err := p.runner().Run(lookupCtx, in.WorkspaceRoot, "railway", args...)
 	if err != nil {
 		// Never include raw CLI output in error messages because it contains secret values.
 		return nil, fmt.Errorf("railway variable list failed: %w", err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Yashh56/atlas/internal/credentials"
 	"github.com/Yashh56/atlas/internal/deploy"
+	"github.com/Yashh56/atlas/internal/state"
 	"github.com/Yashh56/atlas/internal/tools"
 )
 
@@ -49,7 +50,10 @@ func (v *VercelProvider) Deploy(ctx context.Context, in deploy.DeployInput) (*de
 		Dir:     in.WorkspaceRoot,
 	}
 
-	res, err := cmdTool.Execute(ctx, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	res, err := cmdTool.Execute(lookupCtx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vercel deploy failed to execute: %w", err)
 	}
@@ -87,7 +91,10 @@ func (v *VercelProvider) Rollback(ctx context.Context, to *deploy.Deployment, in
 		Dir:     in.WorkspaceRoot,
 	}
 
-	res, err := cmdTool.Execute(ctx, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	res, err := cmdTool.Execute(lookupCtx, nil)
 	if err != nil {
 		return fmt.Errorf("vercel rollback execution failed: %w", err)
 	}
@@ -127,7 +134,10 @@ func (v *VercelProvider) DeletePreview(ctx context.Context, d *deploy.Deployment
 		Dir:     in.WorkspaceRoot,
 	}
 
-	res, err := cmdTool.Execute(ctx, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	res, err := cmdTool.Execute(lookupCtx, nil)
 	if err != nil {
 		return fmt.Errorf("vercel preview delete execution failed: %w", err)
 	}
@@ -148,7 +158,22 @@ func vercelEnvTarget(env string) string {
 }
 
 func buildListEnvKeysArgs(in deploy.DeployInput) []string {
-	args := []string{"env", "list", vercelEnvTarget(in.Environment), "--cwd", in.WorkspaceRoot}
+	target := vercelEnvTarget(in.Environment)
+	args := []string{"env", "list", target}
+	if target == "preview" && in.SessionDir != "" {
+		var proj struct {
+			Git struct {
+				Branch string `json:"branch"`
+			} `json:"git"`
+		}
+		if err := state.LoadJSON(in.SessionDir, "project.json", &proj); err == nil {
+			branch := strings.TrimSpace(proj.Git.Branch)
+			if branch != "" && branch != "HEAD" {
+				args = append(args, branch)
+			}
+		}
+	}
+	args = append(args, "--cwd", in.WorkspaceRoot)
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}
@@ -206,7 +231,10 @@ func (v *VercelProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput)
 		Dir:     in.WorkspaceRoot,
 	}
 
-	res, err := cmdTool.Execute(ctx, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	res, err := cmdTool.Execute(lookupCtx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vercel env list execution failed: %w", err)
 	}
@@ -252,7 +280,10 @@ func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in d
 		Dir:     in.WorkspaceRoot,
 	}
 
-	res, err := cmdTool.Execute(ctx, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	res, err := cmdTool.Execute(lookupCtx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vercel promote execution failed: %w", err)
 	}
@@ -274,7 +305,7 @@ func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in d
 }
 
 func buildListPreviewsArgs(in deploy.DeployInput) []string {
-	args := []string{"ls", "--cwd", in.WorkspaceRoot}
+	args := []string{"ls", "--environment", "preview", "--cwd", in.WorkspaceRoot}
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}
@@ -322,7 +353,10 @@ func (v *VercelProvider) ListPreviews(ctx context.Context, in deploy.DeployInput
 		Dir:     in.WorkspaceRoot,
 	}
 
-	res, err := cmdTool.Execute(ctx, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	res, err := cmdTool.Execute(lookupCtx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vercel ls execution failed: %w", err)
 	}

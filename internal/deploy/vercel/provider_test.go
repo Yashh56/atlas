@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Yashh56/atlas/internal/deploy"
+	"github.com/Yashh56/atlas/internal/state"
 )
 
 func TestParseVercelURL(t *testing.T) {
@@ -143,6 +144,50 @@ func TestBuildListEnvKeysArgs(t *testing.T) {
 	wantProd := []string{"env", "list", "production", "--cwd", "/tmp/app"}
 	if !slices.Equal(prodArgs, wantProd) {
 		t.Errorf("prod args = %v, want %v", prodArgs, wantProd)
+	}
+
+	sessDir := t.TempDir()
+	if err := state.SaveJSON(sessDir, "project.json", map[string]any{
+		"git": map[string]any{"branch": "feat/pr-preview"},
+	}); err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+	branchArgs := buildListEnvKeysArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		SessionDir:    sessDir,
+		Environment:   "preview",
+		Token:         "tok_p",
+	})
+	wantBranch := []string{"env", "list", "preview", "feat/pr-preview", "--cwd", "/tmp/app", "--token", "tok_p"}
+	if !slices.Equal(branchArgs, wantBranch) {
+		t.Errorf("preview branch args = %v, want %v", branchArgs, wantBranch)
+	}
+
+	headSessDir := t.TempDir()
+	if err := state.SaveJSON(headSessDir, "project.json", map[string]any{
+		"git": map[string]any{"branch": "HEAD"},
+	}); err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+	headArgs := buildListEnvKeysArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		SessionDir:    headSessDir,
+		Environment:   "preview",
+	})
+	wantHead := []string{"env", "list", "preview", "--cwd", "/tmp/app"}
+	if !slices.Equal(headArgs, wantHead) {
+		t.Errorf("preview HEAD args = %v, want %v", headArgs, wantHead)
+	}
+}
+
+func TestBuildListPreviewsArgs(t *testing.T) {
+	got := buildListPreviewsArgs(deploy.DeployInput{
+		WorkspaceRoot: "/tmp/app",
+		Token:         "tok_ls",
+	})
+	want := []string{"ls", "--environment", "preview", "--cwd", "/tmp/app", "--token", "tok_ls"}
+	if !slices.Equal(got, want) {
+		t.Errorf("buildListPreviewsArgs = %v, want %v", got, want)
 	}
 }
 
