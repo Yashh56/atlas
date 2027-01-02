@@ -221,7 +221,7 @@ jobs:
           fi
 
       - name: Update PR comment after deletion attempt
-        if: always() && steps.restore.outputs.comment_id != ''
+        if: always() && steps.restore.outputs.comment_id != '' && steps.restore.outputs.found == 'true'
         uses: actions/github-script@v7
         env:
           COMMENT_ID: ${{ steps.restore.outputs.comment_id }}
@@ -231,13 +231,25 @@ jobs:
             const fs = require('fs');
             const marker = '<!-- atlas-preview-comment -->';
             const remainingPath = `${process.env.RUNNER_TEMP}/remaining_states.json`;
-            let remaining = [];
-            if (fs.existsSync(remainingPath)) {
+            const restoredPath = `${process.env.RUNNER_TEMP}/preview_states.json`;
+            function readArray(filePath) {
+              if (!fs.existsSync(filePath)) return null;
               try {
-                const parsed = JSON.parse(fs.readFileSync(remainingPath, 'utf8'));
-                if (Array.isArray(parsed)) remaining = parsed;
-              } catch {}
+                const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+                return Array.isArray(parsed) ? parsed : null;
+              } catch {
+                return null;
+              }
             }
+            let remaining = readArray(remainingPath);
+            if (remaining === null) {
+              remaining = readArray(restoredPath);
+            }
+            if (remaining === null && process.env.DELETE_OUTCOME !== 'success') {
+              core.warning('Could not read remaining or restored preview states; leaving PR comment unchanged.');
+              return;
+            }
+            remaining = remaining ?? [];
             let body;
             if (process.env.DELETE_OUTCOME === 'success' && remaining.length === 0) {
               body = `${marker}\n### Preview Deployment\n\nAll preview deployments deleted when PR closed.`;

@@ -332,34 +332,39 @@ func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in d
 	}, nil
 }
 
-func readLinkedVercelProjectName(workspaceRoot string) (string, error) {
+func readLinkedVercelProject(workspaceRoot string) (project string, orgID string, err error) {
 	projectFile := filepath.Join(workspaceRoot, ".vercel", "project.json")
 	data, err := os.ReadFile(projectFile)
 	if err != nil {
-		return "", fmt.Errorf("vercel project is not linked in %s (missing .vercel/project.json); run 'vercel link --cwd %s' first", workspaceRoot, workspaceRoot)
+		return "", "", fmt.Errorf("vercel project is not linked in %s (missing .vercel/project.json); run 'vercel link --cwd %s' first", workspaceRoot, workspaceRoot)
 	}
 	var cfg struct {
 		ProjectName string `json:"projectName"`
 		ProjectID   string `json:"projectId"`
+		OrgID       string `json:"orgId"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return "", fmt.Errorf("failed to parse %s: %w", projectFile, err)
+		return "", "", fmt.Errorf("failed to parse %s: %w", projectFile, err)
 	}
+	orgID = strings.TrimSpace(cfg.OrgID)
 	if name := strings.TrimSpace(cfg.ProjectName); name != "" {
-		return name, nil
+		return name, orgID, nil
 	}
 	if id := strings.TrimSpace(cfg.ProjectID); id != "" {
-		return id, nil
+		return id, orgID, nil
 	}
-	return "", fmt.Errorf("missing projectName/projectId in %s; run 'vercel link --cwd %s' to relink", projectFile, workspaceRoot)
+	return "", "", fmt.Errorf("missing projectName/projectId in %s; run 'vercel link --cwd %s' to relink", projectFile, workspaceRoot)
 }
 
 func buildListPreviewsArgs(in deploy.DeployInput) ([]string, error) {
-	projectName, err := readLinkedVercelProjectName(in.WorkspaceRoot)
+	projectName, orgID, err := readLinkedVercelProject(in.WorkspaceRoot)
 	if err != nil {
 		return nil, err
 	}
 	args := []string{"ls", projectName, "--environment", "preview", "--cwd", in.WorkspaceRoot}
+	if orgID != "" {
+		args = append(args, "--scope", orgID)
+	}
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}

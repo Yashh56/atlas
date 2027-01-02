@@ -248,6 +248,25 @@ func TestBuildListPreviewsArgs(t *testing.T) {
 	if !slices.Equal(gotID, wantID) {
 		t.Errorf("buildListPreviewsArgs id-only = %v, want %v", gotID, wantID)
 	}
+
+	scopedDir := t.TempDir()
+	if err := state.SaveJSON(filepath.Join(scopedDir, ".vercel"), "project.json", map[string]any{
+		"projectName": "vite-react",
+		"orgId":       "team_987654",
+	}); err != nil {
+		t.Fatalf("SaveJSON scoped: %v", err)
+	}
+	gotScoped, err := buildListPreviewsArgs(deploy.DeployInput{
+		WorkspaceRoot: scopedDir,
+		Token:         "tok_ls",
+	})
+	if err != nil {
+		t.Fatalf("buildListPreviewsArgs scoped error: %v", err)
+	}
+	wantScoped := []string{"ls", "vite-react", "--environment", "preview", "--cwd", scopedDir, "--scope", "team_987654", "--token", "tok_ls"}
+	if !slices.Equal(gotScoped, wantScoped) {
+		t.Errorf("buildListPreviewsArgs scoped = %v, want %v", gotScoped, wantScoped)
+	}
 }
 
 func TestParseVercelEnvKeys_KeysOnlySortedDeduped(t *testing.T) {
