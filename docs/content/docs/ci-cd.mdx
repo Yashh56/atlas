@@ -81,3 +81,13 @@ atlas . --action deploy --provider railway --model groq --yes --json
 Atlas suppresses orchestrator spinners and interactive status output, emitting a `PipelineSummary` JSON payload on stdout containing `success`, `session_id`, `action`, `provider`, `framework`, `package_manager`, `commit_sha`, `deployment_url`, `duration_sec`, and `error`.
 
 > **Note:** In `--json` mode, orchestrator spinners, provider status messages, and Railway/Render readiness-polling progress are routed to stderr so `PipelineSummary` stays clean on stdout.
+
+---
+
+## Pull Request Preview Workflow
+
+A complete GitHub Actions template is included at `examples/pr-preview.yml`. It covers:
+
+- Deploying a preview environment on PR open/sync and posting the preview URL as a PR comment.
+- Caching `.atlas/last_preview.json` across runs so Atlas tracks the exact preview deployment.
+- Automatically tearing down the preview deployment with `atlas preview delete --yes` when the PR is closed.

@@ -663,4 +663,98 @@ func TestRailwayProvider_NotPreviewDeleter(t *testing.T) {
 	if _, ok := p.(deploy.PreviewDeleter); ok {
 		t.Fatal("RailwayProvider must not implement deploy.PreviewDeleter")
 	}
+	if _, ok := p.(deploy.Promoter); ok {
+		t.Fatal("RailwayProvider must not implement deploy.Promoter")
+	}
+	if _, ok := p.(deploy.PreviewLister); ok {
+		t.Fatal("RailwayProvider must not implement deploy.PreviewLister")
+	}
+}
+
+func TestRailwayProvider_ListEnvKeys(t *testing.T) {
+	t.Run("returns sorted keys only and passes service id", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"railway_service_id": "svc_123",
+		})
+
+		var gotArgs []string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				gotArgs = append([]string(nil), args...)
+				return `{"DATABASE_URL":"postgres://SECRET_DB","API_KEY":"SECRET_API"}`, nil
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		keys, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: t.TempDir(),
+			SessionDir:    sessDir,
+			Environment:   "preview",
+		})
+		if err != nil {
+			t.Fatalf("ListEnvKeys failed: %v", err)
+		}
+		wantArgs := "variable list --environment preview --json --service svc_123"
+		if strings.Join(gotArgs, " ") != wantArgs {
+			t.Errorf("args = %q, want %q", strings.Join(gotArgs, " "), wantArgs)
+		}
+		if strings.Join(keys, ",") != "API_KEY,DATABASE_URL" {
+			t.Errorf("keys = %v, want [API_KEY DATABASE_URL]", keys)
+		}
+	})
+
+	t.Run("error does not leak raw CLI output", func(t *testing.T) {
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				return `{"SECRET":"LEAKED_RAILWAY_VALUE"}`, errors.New("exit status 1")
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		_, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: t.TempDir(),
+			Environment:   "production",
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if strings.Contains(err.Error(), "LEAKED_RAILWAY_VALUE") {
+			t.Fatalf("secret value leaked in error message: %v", err)
+		}
+	})
+
+	t.Run("does not set RAILWAY_TOKEN when RAILWAY_API_TOKEN is already set", func(t *testing.T) {
+		t.Setenv("RAILWAY_API_TOKEN", "account-tok")
+		origTok, hadTok := os.LookupEnv("RAILWAY_TOKEN")
+		_ = os.Unsetenv("RAILWAY_TOKEN")
+		defer func() {
+			if hadTok {
+				_ = os.Setenv("RAILWAY_TOKEN", origTok)
+			} else {
+				_ = os.Unsetenv("RAILWAY_TOKEN")
+			}
+		}()
+
+		var sawRailwayToken string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				sawRailwayToken = os.Getenv("RAILWAY_TOKEN")
+				return `{"API_KEY":"SECRET"}`, nil
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		_, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: t.TempDir(),
+			Environment:   "production",
+			Token:         "project-tok",
+		})
+		if err != nil {
+			t.Fatalf("ListEnvKeys failed: %v", err)
+		}
+		if sawRailwayToken != "" {
+			t.Fatalf("expected RAILWAY_TOKEN to remain unset when RAILWAY_API_TOKEN is set, got %q", sawRailwayToken)
+		}
+	})
 }

@@ -3,17 +3,26 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Yashh56/atlas/internal/audit"
 	"github.com/Yashh56/atlas/internal/cliutil"
+	"github.com/Yashh56/atlas/internal/credentials"
+	"github.com/Yashh56/atlas/internal/deploy"
+	"github.com/Yashh56/atlas/internal/deploy/netlify"
+	"github.com/Yashh56/atlas/internal/deploy/railway"
+	"github.com/Yashh56/atlas/internal/deploy/render"
+	"github.com/Yashh56/atlas/internal/deploy/vercel"
 	"github.com/Yashh56/atlas/internal/workspace"
 )
 
 var (
 	auditProviderFlag  string
+	auditEnvFlag       string
 	auditStrictFlag    bool
 	auditDirFlag       string
 	auditWorkspaceFlag string
@@ -28,10 +37,38 @@ var auditCmd = &cobra.Command{
 }
 
 func init() {
-	auditCmd.Flags().StringVar(&auditProviderFlag, "provider", "", "target deployment provider (remote key sync planned for v0.3.0)")
+	auditCmd.Flags().StringVar(&auditProviderFlag, "provider", "", "target deployment provider (checks remote key names if supported)")
+	auditCmd.Flags().StringVar(&auditEnvFlag, "env", "", "target environment (preview or production)")
 	auditCmd.Flags().BoolVar(&auditStrictFlag, "strict", false, "exit with code 1 if missing secrets found")
 	auditCmd.Flags().StringVar(&auditDirFlag, "dir", "", "target subdirectory within a monorepo (e.g. apps/web)")
 	auditCmd.Flags().StringVar(&auditWorkspaceFlag, "workspace", "", "target package name within a monorepo (e.g. web or @myorg/web)")
+}
+
+func newDeployRegistry() *deploy.Registry {
+	reg := deploy.NewRegistry()
+	reg.Register(&vercel.VercelProvider{})
+	reg.Register(&render.RenderProvider{})
+	reg.Register(&netlify.NetlifyProvider{})
+	reg.Register(&railway.RailwayProvider{})
+	return reg
+}
+
+func resolveProviderTokenBestEffort(providerName string) string {
+	envVar := strings.ToUpper(providerName) + "_TOKEN"
+	if token := os.Getenv(envVar); token != "" {
+		return token
+	}
+	if providerName == "railway" {
+		if token := os.Getenv("RAILWAY_API_TOKEN"); token != "" {
+			return token
+		}
+	}
+	store, err := credentials.Open()
+	if err != nil || store == nil {
+		return ""
+	}
+	token, _ := store.GetSecret(providerName)
+	return token
 }
 
 func runAudit(cmd *cobra.Command, args []string) error {
@@ -40,6 +77,11 @@ func runAudit(cmd *cobra.Command, args []string) error {
 		targetPath = args[0]
 	} else if pathFlag != "" {
 		targetPath = pathFlag
+	}
+
+	envFilter := strings.ToLower(strings.TrimSpace(auditEnvFlag))
+	if envFilter != "" && envFilter != "preview" && envFilter != "production" {
+		return fmt.Errorf("invalid --env %q: must be preview or production", auditEnvFlag)
 	}
 
 	dir := auditDirFlag
@@ -59,9 +101,30 @@ func runAudit(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("workspace path %q does not exist", targetPath)
 	}
 
-	report, err := audit.AuditWorkspace(ws.Root, auditProviderFlag, nil)
+	providerName := strings.ToLower(strings.TrimSpace(auditProviderFlag))
+	report, err := audit.AuditWorkspaceForEnv(ws.Root, envFilter, providerName, nil)
 	if err != nil {
 		return fmt.Errorf("secret audit: %w", err)
+	}
+
+	if providerName != "" {
+		reg := newDeployRegistry()
+		if p, ok := reg.Get(providerName); ok {
+			if lister, ok := p.(deploy.EnvKeyLister); ok {
+				token := resolveProviderTokenBestEffort(providerName)
+				remoteKeys, listErr := lister.ListEnvKeys(cmd.Context(), deploy.DeployInput{
+					WorkspaceRoot: ws.Root,
+					SessionDir:    filepath.Join(ws.Root, ".atlas"),
+					Environment:   envFilter,
+					Token:         token,
+				})
+				if listErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not fetch remote env keys from %s: %v\n", providerName, listErr)
+				} else {
+					audit.MergeRemoteEnvKeys(report, remoteKeys)
+				}
+			}
+		}
 	}
 
 	if jsonFlag {
@@ -79,8 +142,11 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	// Human-readable table output
 	fmt.Println(cliutil.FormatHeader("PRE-FLIGHT SECRET AUDIT"))
 	fmt.Printf("  %-12s %s\n", cliutil.StyleSubtext.Render("Target:"), cliutil.StyleHighlight.Render(ws.Root))
-	if auditProviderFlag != "" {
-		fmt.Printf("  %-12s %s (remote key sync planned for v0.3.0; evaluating local environment)\n", cliutil.StyleSubtext.Render("Provider:"), cliutil.StyleHighlight.Render(auditProviderFlag))
+	if envFilter != "" {
+		fmt.Printf("  %-12s %s\n", cliutil.StyleSubtext.Render("Environment:"), cliutil.StyleHighlight.Render(envFilter))
+	}
+	if providerName != "" {
+		fmt.Printf("  %-12s %s\n", cliutil.StyleSubtext.Render("Provider:"), cliutil.StyleHighlight.Render(providerName))
 	}
 	fmt.Println()
 
@@ -108,6 +174,8 @@ func runAudit(cmd *cobra.Command, args []string) error {
 		switch s.Status {
 		case audit.StatusFoundLocal:
 			statusStr = fmt.Sprintf("%s %s", cliutil.IconSuccess, cliutil.StyleSuccess.Render("found local"))
+		case audit.StatusFoundRemote:
+			statusStr = fmt.Sprintf("%s %s", cliutil.IconSuccess, cliutil.StyleSuccess.Render("found remote"))
 		case audit.StatusConfigured:
 			statusStr = fmt.Sprintf("%s %s", cliutil.IconSuccess, cliutil.StyleSuccess.Render("configured"))
 		case audit.StatusMissing:

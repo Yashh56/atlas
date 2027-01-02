@@ -3,8 +3,10 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"time"
 )
 
 // CommandRunner is the interface for running shell commands, injected for testability.
@@ -36,9 +38,14 @@ func runCapture(ctx context.Context, dir string, name string, args ...string) (s
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil &&
+		cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
+		err = nil
+	}
 	return buf.String(), err
 }
 

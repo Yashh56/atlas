@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -408,4 +409,58 @@ func (p *RailwayProvider) Rollback(ctx context.Context, to *deploy.Deployment, i
 		}
 	}
 	return nil
+}
+
+func railwayEnvTarget(env string) string {
+	if strings.EqualFold(strings.TrimSpace(env), "preview") {
+		return "preview"
+	}
+	return "production"
+}
+
+func (p *RailwayProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput) ([]string, error) {
+	var proj projectData
+	if err := state.LoadJSON(in.SessionDir, "project.json", &proj); err != nil && in.WorkspaceRoot != "" {
+		_ = state.LoadJSON(filepath.Join(in.WorkspaceRoot, ".atlas"), "project.json", &proj)
+	}
+
+	args := []string{"variable", "list", "--environment", railwayEnvTarget(in.Environment), "--json"}
+	if proj.RailwayServiceID != nil && *proj.RailwayServiceID != "" {
+		args = append(args, "--service", *proj.RailwayServiceID)
+	}
+
+	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" && os.Getenv("RAILWAY_API_TOKEN") == "" {
+		_ = os.Setenv("RAILWAY_TOKEN", in.Token)
+		defer os.Unsetenv("RAILWAY_TOKEN")
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	outStr, err := p.runner().Run(lookupCtx, in.WorkspaceRoot, "railway", args...)
+	if err != nil {
+		// Never include raw CLI output in error messages because it contains secret values.
+		return nil, fmt.Errorf("railway variable list failed: %w", err)
+	}
+
+	trimmed := strings.TrimSpace(outStr)
+	start := strings.Index(trimmed, "{")
+	end := strings.LastIndex(trimmed, "}")
+	if start == -1 || end == -1 || start > end {
+		return nil, fmt.Errorf("railway variable list: no JSON object found in output")
+	}
+
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &rawMap); err != nil {
+		return nil, fmt.Errorf("railway variable list: failed to parse JSON keys: %w", err)
+	}
+
+	keys := make([]string, 0, len(rawMap))
+	for k := range rawMap {
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys, nil
 }

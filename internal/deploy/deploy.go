@@ -44,3 +44,18 @@ type LogStreamer interface {
 type PreviewDeleter interface {
 	DeletePreview(ctx context.Context, d *Deployment, in DeployInput) error
 }
+
+// EnvKeyLister returns configured environment variable KEY NAMES (never values).
+type EnvKeyLister interface {
+	ListEnvKeys(ctx context.Context, in DeployInput) ([]string, error)
+}
+
+// Promoter promotes an existing tested preview deployment to production.
+type Promoter interface {
+	Promote(ctx context.Context, d *Deployment, in DeployInput) (*Deployment, error)
+}
+
+// PreviewLister returns live preview deployments known to the provider.
+type PreviewLister interface {
+	ListPreviews(ctx context.Context, in DeployInput) ([]*Deployment, error)
+}

@@ -1346,7 +1346,31 @@ func executeDeploy(
 	ctx context.Context, ws *workspace.Workspace, sessDir string, planner *PlannerState,
 	cfg *config.Config, dep *DeploymentState, provider deploy.Provider, providerName string, opts RunOptions,
 ) error {
-	report, auditErr := audit.AuditWorkspace(ws.Root, providerName, nil)
+	store, _ := credentials.Open()
+	var token string
+	token = os.Getenv(strings.ToUpper(providerName) + "_TOKEN")
+	if token == "" && store != nil {
+		if meta, ok, _ := store.GetMeta(providerName); ok && meta.Method == credentials.MethodStoredToken {
+			token, _ = store.GetSecret(providerName)
+		}
+	}
+
+	report, auditErr := audit.AuditWorkspaceForEnv(ws.Root, dep.Environment, providerName, nil)
+	if auditErr == nil && provider != nil {
+		if lister, ok := provider.(deploy.EnvKeyLister); ok {
+			remoteKeys, listErr := lister.ListEnvKeys(ctx, deploy.DeployInput{
+				WorkspaceRoot: ws.Root,
+				SessionDir:    sessDir,
+				Environment:   dep.Environment,
+				Token:         token,
+			})
+			if listErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not fetch remote env keys from %s: %v\n", providerName, listErr)
+			} else {
+				audit.MergeRemoteEnvKeys(report, remoteKeys)
+			}
+		}
+	}
 	if auditErr != nil {
 		if opts.StrictEnv {
 			return fmt.Errorf("pre-flight secret audit failed: %w", auditErr)
@@ -1405,15 +1429,6 @@ func executeDeploy(
 	}
 	planner.CurrentStep = "deploy"
 	_ = SavePlanner(sessDir, planner)
-
-	store, _ := credentials.Open()
-	var token string
-	token = os.Getenv(strings.ToUpper(providerName) + "_TOKEN")
-	if token == "" && store != nil {
-		if meta, ok, _ := store.GetMeta(providerName); ok && meta.Method == credentials.MethodStoredToken {
-			token, _ = store.GetSecret(providerName)
-		}
-	}
 
 	if ws.GitRoot != "" {
 		gitRes, gitErr := tools.GitValidate{
@@ -1486,6 +1501,26 @@ func executeDeploy(
 		}
 	}
 	healthErr := runHealthCheck(ctx, provider, deployRes, opts.HealthCheck)
+
+	commitSHA := ""
+	if proj, pErr := LoadProject(sessDir); pErr == nil && proj != nil && proj.Git.CommitSHA != nil {
+		commitSHA = *proj.Git.CommitSHA
+	}
+	if histErr := AppendHistory(filepath.Join(ws.Root, ".atlas"), HistoryEntry{
+		SessionID:   filepath.Base(sessDir),
+		Provider:    providerName,
+		Environment: dep.Environment,
+		CommitSHA:   commitSHA,
+		URL:         deployRes.URL,
+		ProviderRef: deployRes.ProviderRef,
+		SiteID:      deployRes.SiteID,
+		ServiceID:   deployRes.ServiceID,
+		ProjectID:   deployRes.ProjectID,
+		Healthy:     healthErr == nil,
+		DeployedAt:  deployRes.DeployedAt,
+	}); histErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to persist deployment history: %v\n", histErr)
+	}
 
 	if healthErr == nil {
 		if !opts.JSONMode {
