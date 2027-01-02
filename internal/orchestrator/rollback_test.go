@@ -21,13 +21,14 @@ import (
 )
 
 type fakeRollbackProvider struct {
-	name            string
-	rollbackErr     error
-	healthErr       error
-	rollbackCalled  bool
-	healthCalled    bool
-	lastTarget      *deploy.Deployment
-	lastDeployInput deploy.DeployInput
+	name             string
+	rollbackErr      error
+	healthErr        error
+	rollbackCalled   bool
+	healthCalled     bool
+	lastTarget       *deploy.Deployment
+	lastHealthTarget *deploy.Deployment
+	lastDeployInput  deploy.DeployInput
 }
 
 func (f *fakeRollbackProvider) Name() string { return f.name }
@@ -36,8 +37,9 @@ func (f *fakeRollbackProvider) Deploy(_ context.Context, _ deploy.DeployInput) (
 	return nil, errors.New("not implemented")
 }
 
-func (f *fakeRollbackProvider) HealthCheck(_ context.Context, _ *deploy.Deployment) error {
+func (f *fakeRollbackProvider) HealthCheck(_ context.Context, d *deploy.Deployment) error {
 	f.healthCalled = true
+	f.lastHealthTarget = d
 	return f.healthErr
 }
 
@@ -390,5 +392,10 @@ func TestRollback_WithTo_TargetsOlderEntryAndChecksProvider(t *testing.T) {
 	}
 	if !summary.Success || summary.Provider != "vercel" || summary.ProviderRef != "dpl_old" {
 		t.Fatalf("unexpected summary: %+v", summary)
+	}
+
+	lastHealthy, err := LoadLastHealthy(atlasDir, "vercel")
+	if err != nil || lastHealthy == nil || lastHealthy.ProviderRef != "dpl_old" || lastHealthy.URL != "https://old.vercel.app" {
+		t.Fatalf("expected last_healthy.json updated to rolled-back target dpl_old, got %+v err=%v", lastHealthy, err)
 	}
 }

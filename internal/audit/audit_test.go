@@ -282,6 +282,16 @@ func TestAuditWorkspaceForEnv_PreviewVsProduction(t *testing.T) {
 	if previewReport.FoundCount != 1 || previewReport.MissingCount != 1 {
 		t.Fatalf("preview counts = found:%d missing:%d, want 1/1", previewReport.FoundCount, previewReport.MissingCount)
 	}
+	previewStatus := make(map[string]SecretStatus, len(previewReport.Secrets))
+	for _, s := range previewReport.Secrets {
+		previewStatus[s.Key] = s.Status
+	}
+	if previewStatus["PREVIEW_ONLY"] != StatusFoundLocal {
+		t.Errorf("preview PREVIEW_ONLY status = %v, want %v", previewStatus["PREVIEW_ONLY"], StatusFoundLocal)
+	}
+	if previewStatus["PROD_ONLY"] != StatusMissing {
+		t.Errorf("preview PROD_ONLY status = %v, want %v", previewStatus["PROD_ONLY"], StatusMissing)
+	}
 
 	prodReport, err := AuditWorkspaceForEnv(tmpDir, "production", "vercel", nil)
 	if err != nil {
@@ -289,6 +299,16 @@ func TestAuditWorkspaceForEnv_PreviewVsProduction(t *testing.T) {
 	}
 	if prodReport.FoundCount != 1 || prodReport.MissingCount != 1 {
 		t.Fatalf("production counts = found:%d missing:%d, want 1/1", prodReport.FoundCount, prodReport.MissingCount)
+	}
+	prodStatus := make(map[string]SecretStatus, len(prodReport.Secrets))
+	for _, s := range prodReport.Secrets {
+		prodStatus[s.Key] = s.Status
+	}
+	if prodStatus["PROD_ONLY"] != StatusFoundLocal {
+		t.Errorf("production PROD_ONLY status = %v, want %v", prodStatus["PROD_ONLY"], StatusFoundLocal)
+	}
+	if prodStatus["PREVIEW_ONLY"] != StatusMissing {
+		t.Errorf("production PREVIEW_ONLY status = %v, want %v", prodStatus["PREVIEW_ONLY"], StatusMissing)
 	}
 }
 

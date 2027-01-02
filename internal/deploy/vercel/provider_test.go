@@ -1,6 +1,10 @@
 package vercel
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -148,17 +152,18 @@ func TestParseVercelEnvKeys_KeysOnlySortedDeduped(t *testing.T) {
  STRIPE_KEY         sk_live_SECRET123   Production          2d ago
  DATABASE_URL       postgres://pw       Production, Preview 5d ago
  STRIPE_KEY         sk_prev_SECRET456   Preview             1d ago
- lowercase_header   ignored             Production          1d ago
+ api_key            sk_lower_SECRET789  Production          1d ago
+ 123_INVALID        ignored             Production          1d ago
 `
 	got := parseVercelEnvKeys(tabular)
-	want := []string{"DATABASE_URL", "STRIPE_KEY"}
+	want := []string{"DATABASE_URL", "STRIPE_KEY", "api_key"}
 	if !slices.Equal(got, want) {
 		t.Errorf("parseVercelEnvKeys(tabular) = %v, want %v", got, want)
 	}
 
-	jsonOut := `{"Z_KEY":"super_secret_z","A_KEY":"super_secret_a","bad_key":"ignored"}`
+	jsonOut := `{"Z_KEY":"super_secret_z","A_KEY":"super_secret_a","api_key":"lower_ok","bad-key":"ignored"}`
 	gotJSON := parseVercelEnvKeys(jsonOut)
-	wantJSON := []string{"A_KEY", "Z_KEY"}
+	wantJSON := []string{"A_KEY", "Z_KEY", "api_key"}
 	if !slices.Equal(gotJSON, wantJSON) {
 		t.Errorf("parseVercelEnvKeys(json) = %v, want %v", gotJSON, wantJSON)
 	}
@@ -176,13 +181,13 @@ func TestBuildPromoteArgs(t *testing.T) {
 			name: "uses ProviderRef with token",
 			dep:  &deploy.Deployment{ProviderRef: "dpl_abc", URL: "https://prev.vercel.app"},
 			in:   deploy.DeployInput{WorkspaceRoot: "/tmp/app", Token: "tok_1"},
-			want: []string{"promote", "dpl_abc", "--yes", "--cwd", "/tmp/app", "--token", "tok_1"},
+			want: []string{"promote", "dpl_abc", "--yes", "--timeout", "3m", "--cwd", "/tmp/app", "--token", "tok_1"},
 		},
 		{
 			name: "falls back to URL",
 			dep:  &deploy.Deployment{URL: "https://prev.vercel.app"},
 			in:   deploy.DeployInput{WorkspaceRoot: "/tmp/app"},
-			want: []string{"promote", "https://prev.vercel.app", "--yes", "--cwd", "/tmp/app"},
+			want: []string{"promote", "https://prev.vercel.app", "--yes", "--timeout", "3m", "--cwd", "/tmp/app"},
 		},
 		{
 			name:    "empty target errors",
@@ -205,10 +210,50 @@ func TestBuildPromoteArgs(t *testing.T) {
 	}
 }
 
+func TestVercelProvider_PromoteReturnsDeployment(t *testing.T) {
+	binDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	if runtime.GOOS == "windows" {
+		script := "@echo off\r\necho %*\r\necho https://promoted-prod.vercel.app\r\n"
+		if err := os.WriteFile(filepath.Join(binDir, "vercel.cmd"), []byte(script), 0o644); err != nil {
+			t.Fatalf("write stub vercel.cmd: %v", err)
+		}
+	} else {
+		script := "#!/bin/sh\necho \"$*\"\necho https://promoted-prod.vercel.app\n"
+		if err := os.WriteFile(filepath.Join(binDir, "vercel"), []byte(script), 0o755); err != nil {
+			t.Fatalf("write stub vercel: %v", err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	p := &VercelProvider{}
+	promoted, err := p.Promote(context.Background(), &deploy.Deployment{
+		URL:         "https://old-preview.vercel.app",
+		Provider:    "vercel",
+		ProviderRef: "dpl_prev123",
+	}, deploy.DeployInput{
+		WorkspaceRoot: wsDir,
+	})
+	if err != nil {
+		t.Fatalf("Promote failed: %v", err)
+	}
+	if promoted == nil {
+		t.Fatal("expected non-nil promoted deployment")
+	}
+	if promoted.URL != "https://promoted-prod.vercel.app" {
+		t.Errorf("promoted URL = %q, want %q", promoted.URL, "https://promoted-prod.vercel.app")
+	}
+	if promoted.Provider != "vercel" || promoted.ProviderRef != "dpl_prev123" || promoted.Environment != "production" {
+		t.Errorf("unexpected promoted deployment: %+v", promoted)
+	}
+}
+
 func TestParseVercelPreviews(t *testing.T) {
 	output := `Vercel CLI 39.0.0
   Age     Deployment                                   Status      Environment     Duration     Username
   2m      https://app-prev1.vercel.app                 ● Ready     Preview         18s          alice
+  3m      https://app-preview-prod.vercel.app          ● Ready     Production      19s          alice
   5m      https://app-prod1.vercel.app                 ● Ready     Production      22s          alice
   9m      https://app-prev1.vercel.app                 ● Ready     Preview         15s          alice
   1h      https://app-prev2.vercel.app                 ● Ready     Preview         20s          alice

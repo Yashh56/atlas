@@ -52,7 +52,7 @@ type EnvKeyLister interface {
 
 // Promoter promotes an existing tested preview deployment to production.
 type Promoter interface {
-	Promote(ctx context.Context, d *Deployment, in DeployInput) error
+	Promote(ctx context.Context, d *Deployment, in DeployInput) (*Deployment, error)
 }
 
 // PreviewLister returns live preview deployments known to the provider.

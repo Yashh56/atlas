@@ -137,7 +137,7 @@ func (v *VercelProvider) DeletePreview(ctx context.Context, d *deploy.Deployment
 	return nil
 }
 
-var vercelEnvKeyRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+var vercelEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var vercelURLRe = regexp.MustCompile(`https://[a-zA-Z0-9\-\.]+\.vercel\.app`)
 
 func vercelEnvTarget(env string) string {
@@ -172,11 +172,18 @@ func parseVercelEnvKeys(output string) []string {
 
 	if len(seen) == 0 {
 		for _, line := range strings.Split(output, "\n") {
-			fields := strings.Fields(line)
+			trimmedLine := strings.TrimSpace(line)
+			if trimmedLine == "" || strings.HasPrefix(trimmedLine, "Vercel CLI") {
+				continue
+			}
+			fields := strings.Fields(trimmedLine)
 			if len(fields) == 0 {
 				continue
 			}
 			key := fields[0]
+			if strings.EqualFold(key, "name") && len(fields) >= 2 && strings.EqualFold(fields[1], "value") {
+				continue
+			}
 			if vercelEnvKeyRe.MatchString(key) {
 				seen[key] = struct{}{}
 			}
@@ -221,17 +228,22 @@ func buildPromoteArgs(d *deploy.Deployment, in deploy.DeployInput) ([]string, er
 	if target == "" {
 		return nil, fmt.Errorf("vercel promote: missing deployment URL or ID")
 	}
-	args := []string{"promote", target, "--yes", "--cwd", in.WorkspaceRoot}
+	args := []string{"promote", target, "--yes", "--timeout", "3m", "--cwd", in.WorkspaceRoot}
 	if in.Token != "" {
 		args = append(args, "--token", in.Token)
 	}
 	return args, nil
 }
 
-func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in deploy.DeployInput) (*deploy.Deployment, error) {
 	args, err := buildPromoteArgs(d, in)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	target := d.ProviderRef
+	if target == "" {
+		target = d.URL
 	}
 
 	cmdTool := tools.RunCommand{
@@ -242,12 +254,23 @@ func (v *VercelProvider) Promote(ctx context.Context, d *deploy.Deployment, in d
 
 	res, err := cmdTool.Execute(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("vercel promote execution failed: %w", err)
+		return nil, fmt.Errorf("vercel promote execution failed: %w", err)
 	}
 	if !res.Success {
-		return fmt.Errorf("vercel promote failed: %s\nOutput:\n%s", res.Error, res.Output)
+		return nil, fmt.Errorf("vercel promote failed: %s\nOutput:\n%s", res.Error, res.Output)
 	}
-	return nil
+
+	url, parseErr := parseVercelURL(res.Output)
+	if parseErr != nil || url == "" {
+		url = d.URL
+	}
+	return &deploy.Deployment{
+		URL:         url,
+		Provider:    "vercel",
+		ProviderRef: target,
+		Environment: "production",
+		DeployedAt:  time.Now().UTC(),
+	}, nil
 }
 
 func buildListPreviewsArgs(in deploy.DeployInput) []string {
@@ -262,7 +285,17 @@ func parseVercelPreviews(output string) []*deploy.Deployment {
 	seen := make(map[string]struct{})
 	var previews []*deploy.Deployment
 	for _, line := range strings.Split(output, "\n") {
-		if !strings.Contains(strings.ToLower(line), "preview") {
+		isPreview := false
+		for _, field := range strings.Fields(line) {
+			if strings.HasPrefix(strings.ToLower(field), "http") {
+				continue
+			}
+			if strings.EqualFold(field, "preview") {
+				isPreview = true
+				break
+			}
+		}
+		if !isPreview {
 			continue
 		}
 		for _, url := range vercelURLRe.FindAllString(line, -1) {

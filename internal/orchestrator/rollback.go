@@ -216,6 +216,10 @@ func Rollback(ctx context.Context, workspacePath string, opts RollbackOptions) (
 		return summary, fmt.Errorf("rolled back deployment failed health check: %w", err)
 	}
 
+	if saveErr := SaveLastHealthy(atlasDir, providerName, target); saveErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to persist last healthy deployment: %v\n", saveErr)
+	}
+
 	if !opts.JSONMode {
 		fmt.Fprintf(out, "%s Successfully rolled back to %s\n", cliutil.IconSuccess, target.URL)
 	}

@@ -535,4 +535,48 @@ func TestRenderProvider_ListEnvKeys(t *testing.T) {
 			t.Fatalf("response body leaked in error message: %v", err)
 		}
 	})
+
+	t.Run("paginates across cursor pages", func(t *testing.T) {
+		var cursors []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("limit") != "100" {
+				t.Errorf("expected limit=100, got %q", r.URL.Query().Get("limit"))
+			}
+			cur := r.URL.Query().Get("cursor")
+			cursors = append(cursors, cur)
+			w.Header().Set("Content-Type", "application/json")
+			if cur == "" {
+				_, _ = w.Write([]byte(`[
+					{"cursor":"c1","envVar":{"key":"Z_KEY","value":"v1"}},
+					{"cursor":"c2","envVar":{"key":"A_KEY","value":"v2"}}
+				]`))
+				return
+			}
+			if cur == "c2" {
+				_, _ = w.Write([]byte(`[
+					{"envVar":{"key":"M_KEY","value":"v3"}},
+					{"envVar":{"key":"A_KEY","value":"dup"}}
+				]`))
+				return
+			}
+			http.Error(w, "unexpected cursor", http.StatusBadRequest)
+		}))
+		defer srv.Close()
+
+		rp := &render.RenderProvider{BaseURL: srv.URL}
+		keys, err := rp.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: wsRoot,
+			SessionDir:    atlasDir,
+			Token:         "tok-render",
+		})
+		if err != nil {
+			t.Fatalf("ListEnvKeys failed: %v", err)
+		}
+		if strings.Join(cursors, ",") != ",c2" {
+			t.Errorf("cursors = %v, want [\"\" \"c2\"]", cursors)
+		}
+		if strings.Join(keys, ",") != "A_KEY,M_KEY,Z_KEY" {
+			t.Errorf("keys = %v, want [A_KEY M_KEY Z_KEY]", keys)
+		}
+	})
 }

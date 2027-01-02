@@ -17,13 +17,17 @@ type fakePromoteProvider struct {
 	promoteErr    error
 	promoteCalled bool
 	promotedDep   *deploy.Deployment
+	promoteResult *deploy.Deployment
 }
 
-func (f *fakePromoteProvider) Promote(_ context.Context, d *deploy.Deployment, in deploy.DeployInput) error {
+func (f *fakePromoteProvider) Promote(_ context.Context, d *deploy.Deployment, in deploy.DeployInput) (*deploy.Deployment, error) {
 	f.promoteCalled = true
 	f.promotedDep = d
 	f.lastDeployInput = in
-	return f.promoteErr
+	if f.promoteErr != nil {
+		return nil, f.promoteErr
+	}
+	return f.promoteResult, nil
 }
 
 func TestPromote_ConfirmationGuard(t *testing.T) {
@@ -143,7 +147,15 @@ func TestPromote_HealthyAndUnhealthyHistoryUpdates(t *testing.T) {
 			DeployedAt:  time.Now().UTC().Add(-time.Hour),
 		})
 
-		fp := &fakePromoteProvider{fakeRollbackProvider: fakeRollbackProvider{name: "vercel"}}
+		fp := &fakePromoteProvider{
+			fakeRollbackProvider: fakeRollbackProvider{name: "vercel"},
+			promoteResult: &deploy.Deployment{
+				URL:         "https://prod-new.vercel.app",
+				Provider:    "vercel",
+				ProviderRef: "dpl_prod_new",
+				Environment: "production",
+			},
+		}
 		reg := deploy.NewRegistry()
 		reg.Register(fp)
 
@@ -160,20 +172,23 @@ func TestPromote_HealthyAndUnhealthyHistoryUpdates(t *testing.T) {
 		if !fp.promoteCalled || !fp.healthCalled {
 			t.Fatalf("expected Promote and HealthCheck to be called")
 		}
-		if !summary.Success || summary.Provider != "vercel" || summary.DeploymentURL != "https://prev-ok.vercel.app" {
+		if !summary.Success || summary.Provider != "vercel" || summary.DeploymentURL != "https://prod-new.vercel.app" || summary.ProviderRef != "dpl_prod_new" {
 			t.Fatalf("unexpected summary: %+v", summary)
+		}
+		if fp.lastHealthTarget == nil || fp.lastHealthTarget.URL != "https://prod-new.vercel.app" {
+			t.Fatalf("expected health check on promoted URL https://prod-new.vercel.app, got %+v", fp.lastHealthTarget)
 		}
 
 		lastHealthy, err := LoadLastHealthy(atlasDir, "vercel")
-		if err != nil || lastHealthy == nil || lastHealthy.ProviderRef != "dpl_ok" {
-			t.Fatalf("expected last_healthy.json updated with dpl_ok, got %+v err=%v", lastHealthy, err)
+		if err != nil || lastHealthy == nil || lastHealthy.ProviderRef != "dpl_prod_new" || lastHealthy.URL != "https://prod-new.vercel.app" {
+			t.Fatalf("expected last_healthy.json updated with promoted deployment, got %+v err=%v", lastHealthy, err)
 		}
 
 		entries, err := LoadHistory(atlasDir)
 		if err != nil || len(entries) != 2 {
 			t.Fatalf("expected 2 history entries, got %d err=%v", len(entries), err)
 		}
-		if entries[0].Environment != "production" || !entries[0].Healthy || entries[0].CommitSHA != "abc123def456" {
+		if entries[0].Environment != "production" || !entries[0].Healthy || entries[0].CommitSHA != "abc123def456" || entries[0].URL != "https://prod-new.vercel.app" {
 			t.Errorf("unexpected newest history entry: %+v", entries[0])
 		}
 	})

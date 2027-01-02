@@ -187,7 +187,8 @@ func Promote(ctx context.Context, workspacePath string, opts PromoteOptions) (su
 		ProgressWriter: progressOut,
 	}
 
-	if err := promoter.Promote(ctx, target, deployInput); err != nil {
+	promoted, err := promoter.Promote(ctx, target, deployInput)
+	if err != nil {
 		return summary, fmt.Errorf("promote failed: %w", err)
 	}
 
@@ -196,23 +197,51 @@ func Promote(ctx context.Context, workspacePath string, opts PromoteOptions) (su
 	}
 
 	now := time.Now().UTC()
-	prodDep := *target
+	var prodDep deploy.Deployment
+	if promoted != nil {
+		prodDep = *promoted
+	} else {
+		prodDep = *target
+	}
+	if prodDep.URL == "" {
+		prodDep.URL = target.URL
+	}
+	if prodDep.Provider == "" {
+		prodDep.Provider = providerName
+	}
+	if prodDep.ProviderRef == "" {
+		prodDep.ProviderRef = target.ProviderRef
+	}
+	if prodDep.SiteID == "" {
+		prodDep.SiteID = target.SiteID
+	}
+	if prodDep.ServiceID == "" {
+		prodDep.ServiceID = target.ServiceID
+	}
+	if prodDep.ProjectID == "" {
+		prodDep.ProjectID = target.ProjectID
+	}
 	prodDep.Environment = "production"
-	prodDep.DeployedAt = now
+	if prodDep.DeployedAt.IsZero() {
+		prodDep.DeployedAt = now
+	}
 
-	if err := runHealthCheck(ctx, provider, target, opts.HealthCheck); err != nil {
+	summary.DeploymentURL = prodDep.URL
+	summary.ProviderRef = prodDep.ProviderRef
+
+	if err := runHealthCheck(ctx, provider, &prodDep, opts.HealthCheck); err != nil {
 		if histErr := AppendHistory(atlasDir, HistoryEntry{
 			SessionID:   filepath.Base(sessDir),
 			Provider:    providerName,
 			Environment: "production",
 			CommitSHA:   entry.CommitSHA,
-			URL:         target.URL,
-			ProviderRef: target.ProviderRef,
-			SiteID:      target.SiteID,
-			ServiceID:   target.ServiceID,
-			ProjectID:   target.ProjectID,
+			URL:         prodDep.URL,
+			ProviderRef: prodDep.ProviderRef,
+			SiteID:      prodDep.SiteID,
+			ServiceID:   prodDep.ServiceID,
+			ProjectID:   prodDep.ProjectID,
 			Healthy:     false,
-			DeployedAt:  now,
+			DeployedAt:  prodDep.DeployedAt,
 		}); histErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to persist deployment history: %v\n", histErr)
 		}
@@ -227,21 +256,21 @@ func Promote(ctx context.Context, workspacePath string, opts PromoteOptions) (su
 		Provider:    providerName,
 		Environment: "production",
 		CommitSHA:   entry.CommitSHA,
-		URL:         target.URL,
-		ProviderRef: target.ProviderRef,
-		SiteID:      target.SiteID,
-		ServiceID:   target.ServiceID,
-		ProjectID:   target.ProjectID,
+		URL:         prodDep.URL,
+		ProviderRef: prodDep.ProviderRef,
+		SiteID:      prodDep.SiteID,
+		ServiceID:   prodDep.ServiceID,
+		ProjectID:   prodDep.ProjectID,
 		Healthy:     true,
-		DeployedAt:  now,
+		DeployedAt:  prodDep.DeployedAt,
 	}); histErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to persist deployment history: %v\n", histErr)
 	}
 
-	summary.DeployedAt = now.Format(time.RFC3339)
+	summary.DeployedAt = prodDep.DeployedAt.UTC().Format(time.RFC3339)
 
 	if !opts.JSONMode {
-		fmt.Fprintf(out, "%s Successfully promoted %s to production\n", cliutil.IconSuccess, target.URL)
+		fmt.Fprintf(out, "%s Successfully promoted %s to production\n", cliutil.IconSuccess, prodDep.URL)
 	}
 
 	return summary, nil

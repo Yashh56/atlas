@@ -2,7 +2,9 @@ package netlify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -367,7 +369,12 @@ func TestNetlifyProvider_DeletePreview(t *testing.T) {
 }
 
 func TestNetlifyProvider_ListEnvKeys(t *testing.T) {
-	t.Run("returns sorted keys only and maps preview to deploy-preview", func(t *testing.T) {
+	t.Run("returns sorted keys only, passes --site, and maps preview to deploy-preview", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-env-42",
+		})
+
 		var gotArgs []string
 		runner := &fakeRunnerDynamic{
 			runFn: func(dir string, name string, args ...string) (string, error) {
@@ -379,13 +386,14 @@ func TestNetlifyProvider_ListEnvKeys(t *testing.T) {
 		p := &NetlifyProvider{Runner: runner}
 		keys, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
 			WorkspaceRoot: t.TempDir(),
+			SessionDir:    sessDir,
 			Environment:   "preview",
 			Token:         "tok_123",
 		})
 		if err != nil {
 			t.Fatalf("ListEnvKeys failed: %v", err)
 		}
-		wantArgs := "env:list --context deploy-preview --json --auth tok_123"
+		wantArgs := "env:list --context deploy-preview --site site-env-42 --json --auth tok_123"
 		if strings.Join(gotArgs, " ") != wantArgs {
 			t.Errorf("args = %q, want %q", strings.Join(gotArgs, " "), wantArgs)
 		}
@@ -400,6 +408,11 @@ func TestNetlifyProvider_ListEnvKeys(t *testing.T) {
 	})
 
 	t.Run("error does not leak raw CLI output", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-env-42",
+		})
+
 		runner := &fakeRunnerDynamic{
 			runFn: func(dir string, name string, args ...string) (string, error) {
 				return `{"LEAK":"VERY_SECRET_VALUE"}`, errors.New("exit status 1")
@@ -409,6 +422,7 @@ func TestNetlifyProvider_ListEnvKeys(t *testing.T) {
 		p := &NetlifyProvider{Runner: runner}
 		_, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
 			WorkspaceRoot: t.TempDir(),
+			SessionDir:    sessDir,
 			Environment:   "production",
 		})
 		if err == nil {
@@ -416,6 +430,18 @@ func TestNetlifyProvider_ListEnvKeys(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "VERY_SECRET_VALUE") {
 			t.Fatalf("secret value leaked in error message: %v", err)
+		}
+	})
+
+	t.Run("fails fast when site ID is missing", func(t *testing.T) {
+		p := &NetlifyProvider{Runner: &fakeRunnerDynamic{}}
+		_, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: t.TempDir(),
+			SessionDir:    t.TempDir(),
+			Environment:   "production",
+		})
+		if err == nil || !strings.Contains(err.Error(), "netlify_site_id") {
+			t.Fatalf("expected missing netlify_site_id error, got: %v", err)
 		}
 	})
 }
@@ -442,7 +468,7 @@ func TestNetlifyProvider_Promote(t *testing.T) {
 		defer func() { http.DefaultClient.Transport = origTransport }()
 
 		p := &NetlifyProvider{}
-		err := p.Promote(context.Background(), &deploy.Deployment{
+		promoted, err := p.Promote(context.Background(), &deploy.Deployment{
 			URL:         "https://preview.netlify.app",
 			Provider:    "netlify",
 			ProviderRef: "dep-999",
@@ -453,6 +479,9 @@ func TestNetlifyProvider_Promote(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("Promote failed: %v", err)
+		}
+		if promoted == nil || promoted.Environment != "production" || promoted.ProviderRef != "dep-999" || promoted.SiteID != "site-123" || promoted.URL != "https://preview.netlify.app" {
+			t.Fatalf("unexpected promoted deployment: %+v", promoted)
 		}
 		if gotMethod != http.MethodPost {
 			t.Errorf("expected POST, got %q", gotMethod)
@@ -473,7 +502,7 @@ func TestNetlifyProvider_Promote(t *testing.T) {
 		})
 
 		p := &NetlifyProvider{}
-		err := p.Promote(context.Background(), &deploy.Deployment{
+		_, err := p.Promote(context.Background(), &deploy.Deployment{
 			Provider:    "netlify",
 			ProviderRef: "dep-123",
 			SiteID:      "site-other",
@@ -488,45 +517,111 @@ func TestNetlifyProvider_Promote(t *testing.T) {
 }
 
 func TestNetlifyProvider_ListPreviews(t *testing.T) {
-	sessDir := t.TempDir()
-	_ = state.SaveJSON(sessDir, "project.json", map[string]any{
-		"netlify_site_id": "site-123",
-	})
+	t.Run("single page", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-123",
+		})
 
-	payload := `[
-		{"id":"dep-prod","context":"production","url":"https://app.netlify.app"},
-		{"id":"dep-p1","context":"deploy-preview","deploy_ssl_url":"https://p1--app.netlify.app","deploy_url":"http://p1--app.netlify.app"},
-		{"id":"dep-p2","context":"deploy-preview","deploy_url":"https://p2--app.netlify.app"}
-	]`
+		payload := `[
+			{"id":"dep-prod","context":"production","url":"https://app.netlify.app"},
+			{"id":"dep-p1","context":"deploy-preview","deploy_ssl_url":"https://p1--app.netlify.app","deploy_url":"http://p1--app.netlify.app"},
+			{"id":"dep-p2","context":"deploy-preview","deploy_url":"https://p2--app.netlify.app"}
+		]`
 
-	origTransport := http.DefaultClient.Transport
-	http.DefaultClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodGet || req.URL.String() != "https://api.netlify.com/api/v1/sites/site-123/deploys" {
-			t.Errorf("unexpected request: %s %s", req.Method, req.URL.String())
+		origTransport := http.DefaultClient.Transport
+		http.DefaultClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			wantURL := "https://api.netlify.com/api/v1/sites/site-123/deploys?per_page=100&page=1"
+			if req.Method != http.MethodGet || req.URL.String() != wantURL {
+				t.Errorf("unexpected request: %s %s (want %s)", req.Method, req.URL.String(), wantURL)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(payload)),
+				Header:     make(http.Header),
+			}, nil
+		})
+		defer func() { http.DefaultClient.Transport = origTransport }()
+
+		p := &NetlifyProvider{}
+		previews, err := p.ListPreviews(context.Background(), deploy.DeployInput{
+			SessionDir: sessDir,
+			Token:      "tok-list",
+		})
+		if err != nil {
+			t.Fatalf("ListPreviews failed: %v", err)
 		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(payload)),
-			Header:     make(http.Header),
-		}, nil
+		if len(previews) != 2 {
+			t.Fatalf("expected 2 deploy-preview items, got %d: %+v", len(previews), previews)
+		}
+		if previews[0].ProviderRef != "dep-p1" || previews[0].URL != "https://p1--app.netlify.app" || previews[0].SiteID != "site-123" || previews[0].Environment != "preview" {
+			t.Errorf("unexpected preview[0]: %+v", previews[0])
+		}
+		if previews[1].ProviderRef != "dep-p2" || previews[1].URL != "https://p2--app.netlify.app" {
+			t.Errorf("unexpected preview[1]: %+v", previews[1])
+		}
 	})
-	defer func() { http.DefaultClient.Transport = origTransport }()
 
-	p := &NetlifyProvider{}
-	previews, err := p.ListPreviews(context.Background(), deploy.DeployInput{
-		SessionDir: sessDir,
-		Token:      "tok-list",
+	t.Run("paginates across multiple pages", func(t *testing.T) {
+		sessDir := t.TempDir()
+		_ = state.SaveJSON(sessDir, "project.json", map[string]any{
+			"netlify_site_id": "site-123",
+		})
+
+		page1 := make([]netlifyDeployItem, 100)
+		for i := range page1 {
+			ctx := "production"
+			if i == 99 {
+				ctx = "deploy-preview"
+			}
+			page1[i] = netlifyDeployItem{
+				ID:           fmt.Sprintf("dep-p1-%d", i),
+				Context:      ctx,
+				DeploySSLURL: fmt.Sprintf("https://p1-%d.netlify.app", i),
+			}
+		}
+		page2 := []netlifyDeployItem{
+			{ID: "dep-p2-0", Context: "deploy-preview", DeploySSLURL: "https://p2-0.netlify.app"},
+			{ID: "dep-p2-1", Context: "production", URL: "https://app.netlify.app"},
+		}
+		page1Bytes, _ := json.Marshal(page1)
+		page2Bytes, _ := json.Marshal(page2)
+
+		var pagesRequested []string
+		origTransport := http.DefaultClient.Transport
+		http.DefaultClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			pagesRequested = append(pagesRequested, req.URL.Query().Get("page"))
+			if req.URL.Query().Get("page") == "1" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(string(page1Bytes))),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(string(page2Bytes))),
+				Header:     make(http.Header),
+			}, nil
+		})
+		defer func() { http.DefaultClient.Transport = origTransport }()
+
+		p := &NetlifyProvider{}
+		previews, err := p.ListPreviews(context.Background(), deploy.DeployInput{
+			SessionDir: sessDir,
+			Token:      "tok-list",
+		})
+		if err != nil {
+			t.Fatalf("ListPreviews failed: %v", err)
+		}
+		if strings.Join(pagesRequested, ",") != "1,2" {
+			t.Errorf("pages requested = %v, want [1 2]", pagesRequested)
+		}
+		if len(previews) != 2 {
+			t.Fatalf("expected 2 previews across 2 pages, got %d: %+v", len(previews), previews)
+		}
+		if previews[0].ProviderRef != "dep-p1-99" || previews[1].ProviderRef != "dep-p2-0" {
+			t.Errorf("unexpected preview refs: %s, %s", previews[0].ProviderRef, previews[1].ProviderRef)
+		}
 	})
-	if err != nil {
-		t.Fatalf("ListPreviews failed: %v", err)
-	}
-	if len(previews) != 2 {
-		t.Fatalf("expected 2 deploy-preview items, got %d: %+v", len(previews), previews)
-	}
-	if previews[0].ProviderRef != "dep-p1" || previews[0].URL != "https://p1--app.netlify.app" || previews[0].SiteID != "site-123" || previews[0].Environment != "preview" {
-		t.Errorf("unexpected preview[0]: %+v", previews[0])
-	}
-	if previews[1].ProviderRef != "dep-p2" || previews[1].URL != "https://p2--app.netlify.app" {
-		t.Errorf("unexpected preview[1]: %+v", previews[1])
-	}
 }

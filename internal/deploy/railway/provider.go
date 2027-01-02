@@ -429,8 +429,9 @@ func (p *RailwayProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput
 		args = append(args, "--service", *proj.RailwayServiceID)
 	}
 
-	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" {
+	if in.Token != "" && os.Getenv("RAILWAY_TOKEN") == "" && os.Getenv("RAILWAY_API_TOKEN") == "" {
 		_ = os.Setenv("RAILWAY_TOKEN", in.Token)
+		defer os.Unsetenv("RAILWAY_TOKEN")
 	}
 
 	outStr, err := p.runner().Run(ctx, in.WorkspaceRoot, "railway", args...)

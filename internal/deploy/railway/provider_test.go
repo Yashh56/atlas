@@ -723,4 +723,38 @@ func TestRailwayProvider_ListEnvKeys(t *testing.T) {
 			t.Fatalf("secret value leaked in error message: %v", err)
 		}
 	})
+
+	t.Run("does not set RAILWAY_TOKEN when RAILWAY_API_TOKEN is already set", func(t *testing.T) {
+		t.Setenv("RAILWAY_API_TOKEN", "account-tok")
+		origTok, hadTok := os.LookupEnv("RAILWAY_TOKEN")
+		_ = os.Unsetenv("RAILWAY_TOKEN")
+		defer func() {
+			if hadTok {
+				_ = os.Setenv("RAILWAY_TOKEN", origTok)
+			} else {
+				_ = os.Unsetenv("RAILWAY_TOKEN")
+			}
+		}()
+
+		var sawRailwayToken string
+		runner := &fakeRunnerDynamic{
+			runFn: func(dir string, name string, args ...string) (string, error) {
+				sawRailwayToken = os.Getenv("RAILWAY_TOKEN")
+				return `{"API_KEY":"SECRET"}`, nil
+			},
+		}
+
+		p := &RailwayProvider{Runner: runner}
+		_, err := p.ListEnvKeys(context.Background(), deploy.DeployInput{
+			WorkspaceRoot: t.TempDir(),
+			Environment:   "production",
+			Token:         "project-tok",
+		})
+		if err != nil {
+			t.Fatalf("ListEnvKeys failed: %v", err)
+		}
+		if sawRailwayToken != "" {
+			t.Fatalf("expected RAILWAY_TOKEN to remain unset when RAILWAY_API_TOKEN is set, got %q", sawRailwayToken)
+		}
+	})
 }

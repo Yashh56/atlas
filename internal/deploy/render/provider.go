@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -387,38 +388,67 @@ func (r *RenderProvider) ListEnvKeys(ctx context.Context, in deploy.DeployInput)
 		baseURL = "https://api.render.com"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/services/%s/env-vars", baseURL, serviceID), nil)
-	if err != nil {
-		return nil, fmt.Errorf("render env list: creating request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("render env list: request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		// Never include response body in error messages because it may contain secret values.
-		return nil, fmt.Errorf("render env list: api returned status %d", resp.StatusCode)
-	}
-
-	var items []struct {
-		EnvVar struct {
-			Key string `json:"key"`
-		} `json:"envVar"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
-		return nil, fmt.Errorf("render env list: failed to decode response: %w", err)
-	}
-
-	seen := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		if item.EnvVar.Key != "" {
-			seen[item.EnvVar.Key] = struct{}{}
+	const (
+		pageLimit        = 100
+		maxPages         = 20
+		maxResponseBytes = 2 << 20
+	)
+	seen := make(map[string]struct{})
+	cursor := ""
+	for page := 0; page < maxPages; page++ {
+		endpoint := fmt.Sprintf("%s/v1/services/%s/env-vars?limit=%d", baseURL, serviceID, pageLimit)
+		if cursor != "" {
+			endpoint += "&cursor=" + url.QueryEscape(cursor)
 		}
+
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("render env list: creating request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("render env list: request failed: %w", err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+		resp.Body.Close()
+		cancel()
+
+		if resp.StatusCode >= 400 {
+			// Never include response body in error messages because it may contain secret values.
+			return nil, fmt.Errorf("render env list: api returned status %d", resp.StatusCode)
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("render env list: failed to read response: %w", readErr)
+		}
+
+		var items []struct {
+			Cursor string `json:"cursor"`
+			EnvVar struct {
+				Key string `json:"key"`
+			} `json:"envVar"`
+		}
+		if err := json.Unmarshal(body, &items); err != nil {
+			return nil, fmt.Errorf("render env list: failed to decode response: %w", err)
+		}
+		if len(items) == 0 {
+			break
+		}
+		for _, item := range items {
+			if item.EnvVar.Key != "" {
+				seen[item.EnvVar.Key] = struct{}{}
+			}
+		}
+		nextCursor := items[len(items)-1].Cursor
+		if nextCursor == "" || nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
 	}
 	keys := make([]string, 0, len(seen))
 	for k := range seen {
